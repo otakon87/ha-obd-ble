@@ -21,9 +21,9 @@ def rig(monkeypatch):
     monkeypatch.setattr(sweep, "GAP_SECONDS", 0)
     monkeypatch.setattr(sweep, "GUARD_SECONDS", 0.005)
 
-    async def run(extended=False, healthy=lambda: True):
+    async def run(extended=False, healthy=lambda: True, probe="none"):
         transport = BleSerialTransport(AsyncMock(return_value=object()))
-        return await sweep.run_sweep(transport, extended=extended, healthy=healthy)
+        return await sweep.run_sweep(transport, extended=extended, healthy=healthy, probe=probe)
 
     return adapter, run
 
@@ -233,3 +233,167 @@ async def test_disconnect_after_flow_restore_error(rig):
     assert report["status"] == "flow_control_error"
     assert report["flow_control"] == "custom"
     adapter.disconnect.assert_awaited_once()
+
+
+BATTERY_REPLIES = {k: v for k, v in Adapter.replies.items() if k.startswith("229")}
+
+
+async def test_battery29(rig):
+    from scripts.twingo_replay import decode_report
+
+    adapter, run = rig
+    adapter.replies.update(BATTERY_REPLIES)
+    adapter.replies["229002"] = (
+        "18DAF1DC056290021738\r7BB056290021738\r" + BATTERY_REPLIES["229002"]
+    )
+    report = await run(probe="battery29")
+    assert report["status"] == "ok" and report["protocol"] == "restored"
+    assert report["disconnect"] == "ok" and len(report["reads"]) == 12
+    assert report["probe_values"]["soc_29"] == 60 and report["probe_values"]["temp_1_c"] == 20
+    assert report["probe_values"]["cell_1_v"] == 3.75
+    assert report["checks"] == {
+        "spread_mv": 7.812,
+        "soc_delta_pp": 0,
+        "soh_delta_pp": 0,
+        "voltage_delta_v": 0,
+    }
+    assert "1738" not in json.dumps(report)
+    assert report["values"].keys().isdisjoint(report["probe_values"])
+    cmds = [x["cmd"] for x in report["transcript"]]
+    assert cmds[-12:] == [
+        "ATSP7",
+        "ATCP18",
+        "ATSHDADBF1",
+        "ATCRA18DAF1DB",
+        *BATTERY_REPLIES,
+        "ATSP6",
+    ]
+    assert decode_report(report)["valori"] == report["values"] | report["probe_values"]
+    report["transcript"][cmds.index("ATCP18")]["response"] = ["?"]
+    assert decode_report(report)["valori"] == report["values"]
+
+
+@pytest.mark.parametrize(
+    ("cmd", "reply", "status"),
+    [
+        ("ATSP7", "?", "ElmCommandError"),
+        ("ATCP18", "?", "ElmCommandError"),
+        ("ATSHDADBF1", "NOT OK", "ElmProtocolError"),
+        ("ATCRA18DAF1DB", "?", "ElmCommandError"),
+        ("229021", "NO DATA", "partial"),
+        ("229021", "7BB056290210F00", "malformed"),
+        ("229021", "18DAF1DB056290220F00", "malformed"),
+        ("229021", "18DAF1DB037F2233", "nrc_stop"),
+        ("229021", "18DAF1DB037F2278", "nrc_stop"),
+    ],
+)
+async def test_battery_stop(rig, cmd, reply, status):
+    adapter, run = rig
+    adapter.replies[cmd] = reply
+    result = await run(probe="battery29")
+    assert result["status"] == status
+    assert result["disconnect"] == "ok"
+    assert result["probe_values"] == {}
+    assert "229002" in result["not_attempted"]
+    if cmd != "ATSP7":
+        assert result["protocol"] == "restored"
+        assert result["transcript"][-1]["cmd"] == "ATSP6"
+
+
+async def test_battery_inconsistent(rig):
+    adapter, run = rig
+    adapter.replies.update(BATTERY_REPLIES)
+    adapter.replies["229009"] = "18DAF1DB056290090F06"
+    adapter.replies["229002"] = "18DAF1DB056290020000"
+    result = await run(probe="battery29")
+    assert result["status"] == "partial"
+    assert result["checks"]["inconsistent_cells"]
+    assert "spread_mv" not in result["checks"]
+    assert "soc_29" not in result["probe_values"]
+
+
+async def test_battery_bms_stop(rig):
+    adapter, run = rig
+    original = adapter.write_gatt_char
+    cmds = []
+
+    async def writer(char, data, response):
+        cmds.append(data.decode().strip())
+        await original(char, data, response)
+
+    adapter.write_gatt_char = writer
+    result = await run(probe="battery29", healthy=lambda: "ATCRA18DAF1DB" not in cmds)
+    assert result["status"] == "bms_stop"
+    assert result["disconnect"] == "ok" and result["protocol"] == "unconfirmed"
+    assert cmds[-1] == "ATCRA18DAF1DB"
+
+
+async def test_charging11(rig):
+    from scripts.twingo_replay import decode_report
+
+    adapter, run = rig
+    adapter.replies.update(
+        {
+            "22504A": "7930562504A6590",
+            "225017": "7930462501701",
+            "225026": "7930462502632",
+            "222001": "793056220010E10",
+        }
+    )
+    result = await run(probe="charging11")
+    assert len(result["reads"]) == 11 and result["status"] == "ok"
+    assert result["probe_values"] == {
+        "mains_w": 6000,
+        "phase1_a": 25,
+        "pilot_pct": 25,
+        "mains_type": 1,
+    }
+    assert result["checks"] == {"dc_w_signed": -5000}
+    assert "ATSP7" not in json.dumps(result)
+    assert result["disconnect"] == "ok"
+    assert decode_report(result)["valori"] == result["values"] | result["probe_values"]
+    assert "rack_temp" not in decode_report(result)["valori"]
+
+
+@pytest.mark.parametrize(
+    ("probe", "extended"), [("battery29", True), ("charging11", True), ("other", False)]
+)
+async def test_reject_bad_plan(rig, probe, extended):
+    adapter, run = rig
+    with pytest.raises(ValueError):
+        await run(probe=probe, extended=extended)
+    assert not adapter.is_connected
+
+
+async def test_restore_failure(rig):
+    adapter, run = rig
+    original = adapter.write_gatt_char
+
+    async def writer(char, data, response):
+        if data.strip() == b"ATSP7":
+            adapter.replies["ATSP6"] = "?"
+        await original(char, data, response)
+
+    adapter.write_gatt_char = writer
+    result = await run(probe="battery29")
+    assert result["status"] == "ElmCommandError"
+    assert result["protocol"] == "unconfirmed"
+    assert result["disconnect"] == "ok"
+    assert result["transcript"][-1] == {"cmd": "ATSP6", "response": ["?"]}
+
+
+async def test_timeout_during_battery(rig):
+    adapter, run = rig
+    original = adapter.write_gatt_char
+
+    async def writer(char, data, response):
+        if data.strip() == b"229021":
+            raise TimeoutError
+        await original(char, data, response)
+
+    adapter.write_gatt_char = writer
+    result = await run(probe="battery29")
+    assert result["status"] == "timeout"
+    assert result["protocol"] == "unconfirmed"
+    assert result["disconnect"] == "ok"
+    assert result["transcript"][-1]["cmd"] == "ATCRA18DAF1DB"

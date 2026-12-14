@@ -18,7 +18,7 @@ from homeassistant.util import dt as dt_util
 
 from .const import CONF_PROFILE, DOMAIN
 from .elm.transport import BleSerialTransport
-from .vehicles.renault_twingo import TWINGO
+from .vehicles.renault_twingo import PROBES, TWINGO
 from .vehicles.twingo_sweep import run_sweep
 
 SERVICE = "twingo_test"
@@ -42,7 +42,7 @@ def _compare(values: dict, data: dict) -> dict:
     """Compare only fresh samples. Never fill missing measurements from the dashboard."""
     comparison = {}
     for reference, keys in (
-        ("dashboard_soc", ("soc", "soc_lbc")),
+        ("dashboard_soc", ("soc", "soc_lbc", "soc_29")),
         ("dashboard_range", ("range",)),
         ("dashboard_odometer", ("odometer", "peb_odometer")),
     ):
@@ -74,6 +74,10 @@ def register_test(hass: HomeAssistant) -> None:
             raise ServiceValidationError("Seleziona una Twingo configurata e attiva.")
         if lock.locked() or hass.loop.time() < ready:
             raise ServiceValidationError("Prova in corso o pausa di 120 secondi.")
+        if call.data["extended"] and call.data["probe"] != "none":
+            raise ServiceValidationError(
+                "Disattiva la prova estesa per selezionare una prova mirata."
+            )
         coordinator = entry.runtime_data
 
         sensor_id = call.data["bms_sensor"]
@@ -96,11 +100,16 @@ def register_test(hass: HomeAssistant) -> None:
         async with lock:
             try:
                 report = await run_sweep(
-                    BleSerialTransport(factory), healthy=healthy, extended=call.data["extended"]
+                    BleSerialTransport(factory),
+                    healthy=healthy,
+                    extended=call.data["extended"],
+                    probe=call.data["probe"],
                 )
             finally:
                 ready = hass.loop.time() + COOLDOWN
-        report["comparison"] = _compare(report["values"], call.data)
+        report["comparison"] = _compare(
+            report["values"] | report.get("probe_values", {}), call.data
+        )
         after = hass.states.get(sensor_id)
         report["bms"] = {
             "max_age_s": BMS_MAX_AGE,
@@ -136,6 +145,7 @@ def register_test(hass: HomeAssistant) -> None:
                 vol.Required("bms_sensor"): cv.entity_id,
                 vol.Required("stationary"): vol.All(bool, vol.In([True])),
                 vol.Optional("extended", default=False): bool,
+                vol.Optional("probe", default="none"): vol.In(tuple(PROBES)),
                 vol.Optional("dashboard_soc"): vol.All(
                     vol.Coerce(float), vol.Range(min=0, max=100)
                 ),

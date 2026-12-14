@@ -25,6 +25,18 @@ twingo_test:
       default: false
       selector:
         boolean:
+    probe:
+      name: Prova mirata (disattivare la prova estesa)
+      default: "none"
+      selector:
+        select:
+          options:
+            - label: Nessuna
+              value: "none"
+            - label: Batteria LBC a 29 bit
+              value: battery29
+            - label: Ricarica AC a 11 bit
+              value: charging11
     dashboard_soc:
       name: SOC sul quadro (facoltativo)
       selector:

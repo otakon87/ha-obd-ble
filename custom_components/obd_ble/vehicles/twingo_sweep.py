@@ -12,7 +12,7 @@ from bleak.exc import BleakError
 from ..elm.elm327 import Elm327, ElmError, NoDataError
 from ..elm.obd import NegativeResponseError, ObdDecodeError, ObdSession, parse_frame_line
 from ..elm.transport import BleSerialTransport, BleTransportError
-from .renault_twingo import EVC, LBC, STANDARD, TWINGO
+from .renault_twingo import BCB, EVC, LBC, LBC29, PROBES, plan
 
 SESSION_SECONDS = 40
 CLOSE_SECONDS = 4
@@ -25,6 +25,16 @@ READS = {
     (0x743, 0x763): {"220207", "222006"},
     (0x7E4, 0x7EC): {"223451", "223206", "222002", "223203", "223204", "222001", "2233F2"},
     (0x75A, 0x77E): {"2270D7", "22703C", "22700C"},
+    (0x18DADBF1, 0x18DAF1DB): {
+        "229021",
+        "229002",
+        "229003",
+        "229005",
+        "229131",
+        "229009",
+        "229007",
+    },
+    (0x792, 0x793): {"22504A", "225017", "225026", "222001"},
     (0x79B, 0x7BB): {"2101", "2104"},
 }
 
@@ -45,7 +55,10 @@ def _transcript(elm: Elm327) -> list[dict]:
             line = line.strip().upper()
             if not line or line == cmd:
                 continue
-            if ((frame := parse_frame_line(line)) and frame[0] == rx) or re.fullmatch(
+            if (
+                (frame := parse_frame_line(line, extended=rx is not None and rx > 0x7FF))
+                and frame[0] == rx
+            ) or re.fullmatch(
                 r"OK|[?]|NO DATA|CAN ERROR|UNABLE TO CONNECT|STOPPED|BUS BUSY|"
                 r"BUFFER FULL|(?:ELM327|STN[0-9]{4}) V?[0-9.]{1,8}|[0-9]{1,2}[.][0-9]{1,2}V",
                 line,
@@ -61,7 +74,8 @@ async def _read(
     transport: BleSerialTransport,
     elm: Elm327,
     report: dict,
-    extended: bool,
+    session: ObdSession,
+    signals: tuple,
     healthy: Callable[[], bool],
 ) -> None:
     report["stage"] = "gatt"
@@ -79,11 +93,10 @@ async def _read(
         report["adapter_voltage"] = voltage
         report["timestamps"]["adapter_voltage"] = _now()
 
-    session = ObdSession(elm, strict=True)
-    signals = TWINGO.pids if extended else STANDARD
+    probe_keys = {p.key for p in PROBES[report["probe"]]}
     report["stage"] = "obd"
     silent = 0
-    for header in TWINGO.headers:
+    for header in dict.fromkeys(p.tx_header for p in signals):
         responded = False
         groups = {}
         for pid in signals:
@@ -108,6 +121,11 @@ async def _read(
                         report["status"] = "flow_control_error"
                         return
                 report["flow_control"] = "custom"
+                if not healthy():
+                    report["status"] = "bms_stop"
+                    return
+            if (tx, rx) in (LBC29, BCB):
+                await session.select_header(tx, rx)
                 if not healthy():
                     report["status"] = "bms_stop"
                     return
@@ -160,25 +178,59 @@ async def _read(
                     row["status"] = "invalid_signal"
                     row.setdefault("rejected", []).append(field.key)
                 else:
-                    report["values"][field.key] = value
-                    report["timestamps"][field.key] = _now()
+                    if field.key in probe_keys:
+                        report["probe_values"][field.key] = value
+                    else:
+                        report["values"][field.key] = value
+                        report["timestamps"][field.key] = _now()
     report["status"] = (
         "ok"
-        if len(report["values"]) == len(signals)
+        if len(report["values"]) + len(report.get("probe_values", {})) == len(signals)
         else "partial"
         if report["values"]
         else "no_values"
     )
 
 
+def _evaluate_probe(report: dict) -> None:
+    """Compare only this sweep. No saved state is used for derived readings."""
+    extra = report["probe_values"]
+    values = report["values"]
+    checks = report["checks"] = {}
+    if "cell_min_v" in extra and "cell_max_v" in extra:
+        low, high = extra["cell_min_v"], extra["cell_max_v"]
+        if low <= high and low <= extra.get("cell_1_v", low) <= high:
+            checks["spread_mv"] = round((high - low) * 1000, 3)
+        else:
+            checks["inconsistent_cells"] = True
+            if report["status"] == "ok":
+                report["status"] = "partial"
+    for first, second, label in (
+        ("soc_29", "soc", "soc_delta_pp"),
+        ("soh_29", "soh", "soh_delta_pp"),
+        ("pack_v", "peb_voltage", "voltage_delta_v"),
+    ):
+        if first in extra and second in values:
+            checks[label] = round(extra[first] - values[second], 3)
+    if report["probe"] == "charging11" and {"hv_voltage", "hv_current"} <= values.keys():
+        checks["dc_w_signed"] = round(values["hv_voltage"] * values["hv_current"], 2)
+
+
 async def run_sweep(
-    transport: BleSerialTransport, *, extended: bool, healthy: Callable[[], bool]
+    transport: BleSerialTransport,
+    *,
+    extended: bool,
+    healthy: Callable[[], bool],
+    probe: str = "none",
 ) -> dict:
     """Always release the client, including on cancellation and setup failure."""
+    signals = plan(extended, probe)
     elm = Elm327(transport)
+    session = ObdSession(elm, strict=True)
     report = {
         "started": _now(),
         "extended": extended,
+        "probe": probe,
         "verified": False,
         "values": {},
         "timestamps": {},
@@ -187,11 +239,30 @@ async def run_sweep(
         "status": "bms_stop",
         "disconnect": "not_started",
     }
+    if probe != "none":
+        report["probe_values"] = {}
     if not healthy():
         return report
 
+    async def restore_protocol() -> None:
+        if (
+            session.extended
+            and report["status"] != "bms_stop"
+            and healthy()
+            and transport.is_connected
+        ):
+            await session.restore_standard()
+            report["protocol"] = "restored"
+
     async def read_and_restore() -> None:
-        await _read(transport, elm, report, extended, healthy)
+        report["status"] = "running"
+        try:
+            await _read(transport, elm, report, session, signals, healthy)
+        except ElmError:
+            await restore_protocol()
+            raise
+        else:
+            await restore_protocol()
         # No new commands after cancellation, transport failure or BMS stop.
         if report.get("flow_control") == "custom" and healthy() and transport.is_connected:
             if await elm.command("ATFCSM0", timeout=COMMAND_SECONDS) == ["OK"]:
@@ -227,9 +298,17 @@ async def run_sweep(
                 report["disconnect"] = "unconfirmed"
             report["transcript"] = _transcript(elm)
             report["finished"] = _now()
-            signals = TWINGO.pids if extended else STANDARD
-            attempted = {r["request"] for r in report["reads"]}
+            if session.extended:
+                report["protocol"] = "unconfirmed"
+            if probe != "none":
+                _evaluate_probe(report)
+            attempted = {(r["tx"], r["request"]) for r in report["reads"]}
             report["not_attempted"] = sorted(
-                {f"{p.mode:02X}{p.pid:0{p.pid_bytes * 2}X}" for p in signals} - attempted
+                cmd
+                for _, cmd in {
+                    (f"{p.tx_header:03X}", f"{p.mode:02X}{p.pid:0{p.pid_bytes * 2}X}")
+                    for p in signals
+                }
+                - attempted
             )
     return report

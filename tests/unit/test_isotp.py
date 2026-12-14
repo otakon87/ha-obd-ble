@@ -93,3 +93,24 @@ class TestExtractPayload:
     def test_wrong_pid_echo_rejected(self):
         with pytest.raises(ObdDecodeError):
             extract_payload([bytes.fromhex("629999D5")], 0x22, 0x8334, 2)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "7BB056290021770",
+        "20000000056290021770",
+        "18DAF1DB",
+        "18DAF1DB0",
+        "18DAF1DB056290021770000000",
+        "18DAF1DB05ZZ",
+    ],
+)
+def test_extended_reject_invalid_width_or_id(line):
+    assert parse_frame_line(line, extended=True) is None
+
+
+def test_extended_only_when_selected():
+    line = "18 DA F1 DB 05 62 90 02 17 70"
+    assert parse_frame_line(line) is None
+    assert parse_frame_line(line, extended=True) == (0x18DAF1DB, bytes.fromhex("056290021770"))

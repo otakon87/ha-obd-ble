@@ -61,7 +61,10 @@ class PidDefinition:
     rx_header: int | None = None
 
     def __post_init__(self) -> None:
-        if self.rx_header is not None and not 0 <= self.rx_header <= 0x7FF:
+        extended = 0x800 <= self.tx_header <= 0x1FFFFFFF
+        if extended and (self.rx_header is None or not 0x800 <= self.rx_header <= 0x1FFFFFFF):
+            raise ValueError(f"{self.key}: explicit extended response id required")
+        if not extended and self.rx_header is not None and not 0 <= self.rx_header <= 0x7FF:
             raise ValueError(f"{self.key}: invalid 11-bit response id")
         if not self.key.isidentifier():
             raise ValueError(f"key must be identifier-like: {self.key!r}")
@@ -71,7 +74,7 @@ class PidDefinition:
             raise ValueError(f"{self.key}: pid_bytes must be 1 or 2")
         if not 0 <= self.pid < (1 << (8 * self.pid_bytes)):
             raise ValueError(f"{self.key}: pid {self.pid:#x} exceeds {self.pid_bytes} bytes")
-        if not 0x700 <= self.tx_header <= 0x7FF:
+        if not extended and not 0x700 <= self.tx_header <= 0x7FF:
             raise ValueError(f"{self.key}: tx_header {self.tx_header:#x} not an 11-bit OBD id")
 
 

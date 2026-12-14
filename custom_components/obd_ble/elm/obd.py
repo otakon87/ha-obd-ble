@@ -1,8 +1,9 @@
 """OBD-II / GM-extended queries over an Elm327, with ISO-TP reassembly.
 
-Frame lines arrive as ``<3 hex CAN id><hex data>`` (ATH1 + ATS0). A request
+By default frame lines arrive as ``<3 hex CAN id><hex data>`` (ATH1 + ATS0). A request
 to a module at ``tx_header`` (e.g. 0x7E4, the Bolt BECM) is answered from
 ``tx_header + 8`` (0x7EC) by default; callers may specify an explicit response header.
+Strict sessions also support explicit 29-bit routes with eight hex digits.
 Multi-frame responses are ISO 15765-2 segmented;
 the ELM auto-sends flow control, we reassemble the printed frames.
 """
@@ -52,20 +53,21 @@ class NegativeResponseError(ElmError):
         super().__init__(f"negative response to service {service:02X}: NRC {nrc:02X} ({name})")
 
 
-def parse_frame_line(line: str) -> tuple[int, bytes] | None:
+def parse_frame_line(line: str, *, extended: bool = False) -> tuple[int, bytes] | None:
     """Parse one ``7EC066241A3...`` line into (can_id, data bytes).
 
     Returns None for non-frame lines (status text, corrupt hex) so callers
     can skip them.
     """
     compact = line.replace(" ", "")
-    # 3 hex chars of 11-bit id + at least one data byte, even hex length after id.
-    if len(compact) < 5 or not _HEX_LINE_RE.match(compact) or (len(compact) - 3) % 2 != 0:
+    width = 8 if extended else 3
+    size = len(compact) - width
+    if not 2 <= size <= 16 or size % 2 or not _HEX_LINE_RE.fullmatch(compact):
         return None
-    can_id = int(compact[:3], 16)
-    if can_id > 0x7FF or len(compact) > 19:
+    can_id = int(compact[:width], 16)
+    if can_id > (0x1FFFFFFF if extended else 0x7FF):
         return None
-    return can_id, bytes.fromhex(compact[3:])
+    return can_id, bytes.fromhex(compact[width:])
 
 
 def assemble_isotp_messages(frames: list[tuple[int, bytes]], rx_id: int | None) -> list[bytes]:
@@ -157,6 +159,14 @@ class ObdSession:
         self._elm = elm
         self._current_header: tuple[int, int] | None = None
         self._cra_supported = True
+        self.extended = False
+
+    async def restore_standard(self) -> None:
+        """Return to the initial 11-bit mode after a bounded extended probe."""
+        self.reset_header_cache()
+        if await self._elm.command("ATSP6") != ["OK"]:
+            raise ElmProtocolError("ATSP6 not acknowledged")
+        self.extended = False
 
     @property
     def elm(self) -> Elm327:
@@ -164,19 +174,34 @@ class ObdSession:
 
     async def select_header(self, tx_header: int, rx_header: int) -> None:
         """Select a physical route before configuring flow control or querying."""
-        if not (0 <= tx_header <= 0x7FF and 0 <= rx_header <= 0x7FF):
-            raise ValueError("Only 11-bit CAN headers are supported")
+        use_extended = 0x800 <= tx_header <= 0x1FFFFFFF and 0x800 <= rx_header <= 0x1FFFFFFF
+        if use_extended and not self._strict:
+            raise ValueError("Extended CAN requires a strict session")
+        if not use_extended and not (0 <= tx_header <= 0x7FF and 0 <= rx_header <= 0x7FF):
+            raise ValueError("Invalid CAN header pair")
         if (tx_header, rx_header) == self._current_header:
             return
         self._current_header = None
-        if await self._elm.command(f"ATSH{tx_header:03X}") != ["OK"]:
+        header = f"{tx_header:03X}"
+        if use_extended:
+            if not self.extended:
+                if await self._elm.command("ATSP7") != ["OK"]:
+                    raise ElmProtocolError("ATSP7 not acknowledged")
+                self.extended = True
+            if await self._elm.command(f"ATCP{tx_header >> 24:02X}") != ["OK"]:
+                raise ElmProtocolError("ATCP not acknowledged")
+            header = f"{tx_header & 0xFFFFFF:06X}"
+        elif self.extended:
+            await self.restore_standard()
+        if await self._elm.command(f"ATSH{header}") != ["OK"]:
             raise ElmProtocolError("ATSH not acknowledged")
         if self._cra_supported:
             try:
                 # Filter received frames to this module's response id; some
                 # clones lack ATCRA, in which case reassembly's rx_id filter
                 # still protects us.
-                if await self._elm.command(f"ATCRA{rx_header:03X}") != ["OK"]:
+                rx = f"{rx_header:08X}" if use_extended else f"{rx_header:03X}"
+                if await self._elm.command(f"ATCRA{rx}") != ["OK"]:
                     raise ElmProtocolError("ATCRA not acknowledged")
             except ElmCommandError:
                 if self._strict:
@@ -201,12 +226,18 @@ class ObdSession:
         _retried: bool = False,
     ) -> bytes:
         """Request mode/pid from the module at tx_header; return payload bytes."""
+        if tx_header > 0x7FF and rx_header is None:
+            raise ValueError("Extended CAN needs an explicit response id")
         rx_header = tx_header + 8 if rx_header is None else rx_header
         await self.select_header(tx_header, rx_header)
         request = f"{mode:02X}{pid:0{pid_bytes * 2}X}"
         lines = await self._elm.command(request, timeout=timeout)
 
-        frames = [frame for line in lines if (frame := parse_frame_line(line)) is not None]
+        frames = [
+            frame
+            for line in lines
+            if (frame := parse_frame_line(line, extended=self.extended)) is not None
+        ]
         if not frames:
             raise ObdDecodeError(f"no CAN frames in response to {request!r}: {lines!r}")
 

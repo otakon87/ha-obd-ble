@@ -1,7 +1,7 @@
 # OBD BLE Vehicle Monitor for Home Assistant
 
 > **Fork sperimentale · Renault Twingo III Electric 22 kWh**
-> Per aggiornare alla 0.3.1a2 e acquisire i dati del quadro seguire la [guida in italiano](docs/TWINGO_TEST.md).
+> Per aggiornare alla 0.3.1a3 e acquisire i dati del quadro seguire la [guida in italiano](docs/TWINGO_TEST.md).
 > Installazione locale e letture solo con l’azione manuale `obd_ble.twingo_test`.
 > Le istruzioni generiche su HACS, VIN, polling e banco di prova valgono per gli altri profili.
 

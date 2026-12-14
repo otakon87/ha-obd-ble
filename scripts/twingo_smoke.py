@@ -33,6 +33,16 @@ class Adapter:
 
     replies: ClassVar[dict[str, str]] = {
         "ATI": "ELM327 v1.5",
+        "22504A": "7930562504A6590",
+        "225017": "7930462501701",
+        "225026": "7930462502632",
+        "229021": "18 DA F1 DB 05 62 90 21 0F 00 00 00",
+        "229002": "18DAF1DB056290021770",
+        "229003": "18DAF1DB056290032328",
+        "229005": "18DAF1DB056290050FA0",
+        "229131": "18DAF1DB0562913103C0",
+        "229009": "18DAF1DB056290090EFC",
+        "229007": "18DAF1DB056290070F04",
         "ATZ": "ELM327 v1.5",
         "ATRV": "13.2V",
         "220207": "76306620207003039",
@@ -82,7 +92,7 @@ class Adapter:
         self.is_connected = False
 
 
-async def run(folder):
+async def run(folder, probe="none"):
     Path(folder, "custom_components").symlink_to(Path(obd_ble.__file__).resolve().parents[1])
     hass = HomeAssistant(folder)
     loader.async_setup(hass)
@@ -93,6 +103,8 @@ async def run(folder):
     hass.config.skip_pip = True
     address = ":".join(["00"] * 6)
     adapter = Adapter()
+    if probe == "charging11":
+        adapter.replies = dict(adapter.replies, **{"222001": "793056220010E10"})
     with (
         patch(
             "custom_components.obd_ble.twingo.bluetooth.async_ble_device_from_address",
@@ -119,6 +131,7 @@ async def run(folder):
             "stationary",
             "extended",
             "dashboard_soc",
+            "probe",
             "dashboard_range",
             "dashboard_odometer",
         }
@@ -134,7 +147,8 @@ async def run(folder):
                 "config_entry_id": entry.entry_id,
                 "bms_sensor": "sensor.test_bms",
                 "stationary": True,
-                "extended": True,
+                "extended": probe == "none",
+                "probe": probe,
                 "dashboard_soc": 62,
                 "dashboard_range": 140,
                 "dashboard_odometer": 12345,
@@ -145,6 +159,23 @@ async def run(folder):
         connect.assert_called_once()
     assert not adapter.is_connected
     assert response["status"] == "ok" and response["disconnect"] == "ok", response
+    if probe != "none":
+        assert response["comparison"]["soc"]["delta"] == -2
+        if probe == "battery29":
+            assert response["protocol"] == "restored"
+            assert response["comparison"]["soc_29"]["delta"] == -2
+            assert len(response["reads"]) == 12
+        if probe == "charging11":
+            assert response["probe_values"]["mains_w"] == 6000
+            assert len(response["reads"]) == 11
+        result = await diagnostics.async_get_config_entry_diagnostics(hass, entry)
+        assert result["last_test"]["probe_values"] == response["probe_values"]
+        assert result["last_valid"].keys().isdisjoint(response["probe_values"])
+        assert len(hass.states.async_entity_ids("sensor")) == 20
+        print(f"Core {__version__}, {probe}, diagnostica isolata e disconnessione OK")
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_stop(force=True)
+        return
     assert response["values"]["hv_current"] == -12.5
     assert response["values"]["hv_voltage"] == 400
     assert response["values"]["soc"] == 60
@@ -169,5 +200,10 @@ async def run(folder):
 
 
 if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--probe", choices=("none", "battery29", "charging11"), default="none")
+    args = parser.parse_args()
     with TemporaryDirectory() as folder:
-        asyncio.run(run(str(Path(folder))))
+        asyncio.run(run(str(Path(folder)), args.probe))

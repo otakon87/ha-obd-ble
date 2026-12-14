@@ -274,3 +274,89 @@ UNCHANGED_FROM_A1 = frozenset(
         "adapter_voltage",
     }
 )
+
+# Diagnostic only. Do not register these as sensors before on-car validation.
+LBC29 = (0x18DADBF1, 0x18DAF1DB)
+BCB = (0x792, 0x793)
+
+
+def _cell(data: bytes) -> float:
+    return u16(data) / 1024
+
+
+# First check the screen actually reported working on a Twingo (CanZE #703).
+BATTERY29 = (
+    _signal("cell_1_v", "Tensione cella 1", LBC29, "229021", 2, _cell, "V", None, 2, 4.5),
+    _signal(
+        "soc_29", "SOC utente", LBC29, "229002", 2, lambda p: u16(p) / 100, "%", None, 0.01, 100
+    ),
+    _signal("soh_29", "SOH", LBC29, "229003", 2, lambda p: u16(p) / 100, "%", None, 1, 100),
+    _signal(
+        "pack_v",
+        "Tensione batteria",
+        LBC29,
+        "229005",
+        2,
+        lambda p: u16(p) / 10,
+        "V",
+        None,
+        150,
+        500,
+    ),
+    _signal(
+        "temp_1_c",
+        "Temperatura sensore 1",
+        LBC29,
+        "229131",
+        2,
+        lambda p: u16(p) / 16 - 40,
+        "°C",
+        None,
+        -39,
+        90,
+    ),
+    _signal("cell_min_v", "Tensione minima", LBC29, "229009", 2, _cell, "V", None, 2, 4.5),
+    _signal("cell_max_v", "Tensione massima", LBC29, "229007", 2, _cell, "V", None, 2, 4.5),
+)
+CHARGING11 = (
+    _signal(
+        "mains_w",
+        "Potenza attiva di rete",
+        BCB,
+        "22504A",
+        2,
+        lambda p: u16(p) - 20000,
+        "W",
+        None,
+        -300,
+        25000,
+    ),
+    _signal("mains_type", "Tipo rete", BCB, "225017", 1, lambda p: p[0] & 7, "", None, 0, 4),
+    _signal(
+        "pilot_pct", "Duty cycle pilota", BCB, "225026", 1, lambda p: p[0] / 2, "%", None, 0, 100
+    ),
+    _signal(
+        "phase1_a",
+        "Corrente fase 1 RMS",
+        BCB,
+        "222001",
+        2,
+        lambda p: u16(p) / 16 - 200,
+        "A",
+        None,
+        0,
+        80,
+    ),
+)
+PROBES = {"none": (), "battery29": BATTERY29, "charging11": CHARGING11}
+
+
+def plan(extended: bool, probe: str) -> tuple[PidDefinition, ...]:
+    if probe == "none":
+        return TWINGO.pids if extended else STANDARD
+    if extended or probe not in PROBES:
+        raise ValueError("Scegli una sola prova")
+    keys = {"odometer", "range", "soh", "soc", "peb_voltage"}
+    if probe == "charging11":
+        keys.update(("hv_voltage", "hv_current"))
+    return tuple(p for p in TWINGO.pids if p.key in keys) + PROBES[probe]
