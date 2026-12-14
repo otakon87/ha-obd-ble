@@ -31,20 +31,38 @@ def rig(monkeypatch):
 @pytest.mark.parametrize("extended", [False, True])
 async def test_bounded_reads(rig, extended):
     adapter, run = rig
-    adapter.replies["015B"] = "7E803415BFE\r7EC03415B99\rPRIVATE"
+    adapter.replies["222002"] = "7E8056220020001\r7EC056220020BB8\rPRIVATE"
     report = await run(extended)
     assert report["status"] == "ok"
     assert report["values"]["soc"] == 60
-    assert report["values"]["hv_current"] == -12.5
-    assert report["values"]["hv_voltage"] == 400
+    assert report["values"]["range"] == 140
+    assert report["values"]["soh"] == 90
+    if extended:
+        assert report["values"]["hv_current"] == -12.5
+        assert report["values"]["hv_voltage"] == 400
+        assert report["values"]["battery_temp"] == 21
+        assert report["values"]["soc_lbc"] == 61.5
+        assert report["values"]["lbc_current"] == -12.5
+        assert report["flow_control"] == "restored"
+        assert [x["cmd"] for x in report["transcript"]][-8:] == [
+            "ATSH79B",
+            "ATCRA7BB",
+            "ATFCSH79B",
+            "ATFCSD300010",
+            "ATFCSM1",
+            "2101",
+            "2104",
+            "ATFCSM0",
+        ]
+    else:
+        assert "flow_control" not in report
     assert report["values"]["odometer"] == 12345
-    assert ("soh" in report["values"]) == extended
-    assert "PRIVATE" not in json.dumps(report) and "7E803415BFE" not in json.dumps(report)
+    assert ("soc_lbc" in report["values"]) == extended
+    assert "PRIVATE" not in json.dumps(report) and "7E8056220020001" not in json.dumps(report)
     requests = [r["cmd"] for r in report["transcript"] if not r["cmd"].startswith("AT")]
-    assert len(set(requests)) == len(requests) == (14 if extended else 7)
+    assert len(set(requests)) == len(requests) == (14 if extended else 8)
     assert set(requests) <= {
-        "015B",
-        "019A",
+        "222002",
         "220207",
         "222006",
         "2270D7",
@@ -52,13 +70,14 @@ async def test_bounded_reads(rig, extended):
         "22700C",
         "223206",
         "223451",
-        "229002",
-        "229003",
-        "229012",
-        "229013",
-        "229014",
+        "223203",
+        "223204",
+        "222001",
+        "2233F2",
+        "2101",
+        "2104",
     }
-    assert report["fff0"] == {"notify": "fff2", "write": "fff1"}
+    assert report["fff0"] == {"notify": "fff1", "write": "fff2"}
     assert report["disconnect"] == "ok"
     adapter.disconnect.assert_awaited_once()
 
@@ -76,11 +95,12 @@ async def test_bounded_reads(rig, extended):
         ("220207", "CAN ERROR", "ElmProtocolError", 1),
         ("220207", "763037F2278", "nrc_stop", 1),
         ("220207", "763037F2233", "nrc_stop", 1),
-        ("220207", "763037F2231", "partial", 7),
-        ("019A", "7EC1008419A06006400", "malformed", 4),
-        ("015B", "NO DATA", "partial", 6),
-        ("015B", "7EC03415C99", "malformed", 3),
-        ("015B", "7EC04415B9900", "partial", 7),
+        ("220207", "763037F2231", "partial", 8),
+        ("223206", "7EC1008623206060064", "malformed", 4),
+        ("223451", "NO DATA", "partial", 6),
+        ("222002", "7EC056220030BB8", "malformed", 5),
+        ("222002", "7EC0462200200", "partial", 8),
+        ("222002", "7EC056220020000", "partial", 8),
     ],
 )
 async def test_failures(rig, cmd, reply, state, total):
@@ -91,7 +111,7 @@ async def test_failures(rig, cmd, reply, state, total):
     assert len(report["reads"]) == total
     if cmd.startswith("AT"):
         assert all(r["cmd"].startswith("AT") for r in report["transcript"])
-    if cmd == "015B":
+    if cmd == "222002":
         assert "soc" not in report["values"]
     adapter.disconnect.assert_awaited_once()
 
@@ -149,4 +169,67 @@ async def test_interrupt(rig, monkeypatch, reason):
                 reason
             ]
         )
+    adapter.disconnect.assert_awaited_once()
+
+
+@pytest.mark.parametrize("cmd", ["ATFCSH79B", "ATFCSD300010", "ATFCSM1"])
+async def test_no_lbc_without_flow_control(rig, cmd):
+    adapter, run = rig
+    adapter.replies[cmd] = "?"
+    report = await run(True)
+    assert report["status"] == "ElmCommandError"
+    assert report["not_attempted"] == ["2101", "2104"]
+    assert report["flow_control"] == "not_ready"
+    assert report["values"]["range"] == 140
+    adapter.disconnect.assert_awaited_once()
+
+
+@pytest.mark.parametrize("reply", ["NO DATA", "7BB102F610100000000", "7BB03610101"])
+async def test_lbc_bad_data(rig, reply):
+    adapter, run = rig
+    adapter.replies["2101"] = reply
+    report = await run(True)
+    assert report["flow_control"] == "restored"
+    assert "soc_lbc" not in report["values"]
+    assert "lbc_current" not in report["values"]
+    if reply == "NO DATA":
+        assert report["not_attempted"] == ["2104"]
+    assert report["values"]["soc"] == 60
+    adapter.disconnect.assert_awaited_once()
+
+
+async def test_no_data_after_evc_response(rig):
+    adapter, run = rig
+    adapter.replies["222002"] = "NO DATA"
+    report = await run(True)
+    assert report["values"]["soc_lbc"] == 61.5
+    assert "soc" not in report["values"]
+    assert report["status"] == "partial"
+    assert not report["not_attempted"]
+
+
+async def test_consecutive_silence_stops_even_after_evc_response(rig):
+    adapter, run = rig
+    adapter.replies["222002"] = adapter.replies["223203"] = "NO DATA"
+    report = await run(True)
+    assert report["status"] == "no_data_stop"
+    assert len(report["reads"]) == 6
+    assert "2101" in report["not_attempted"]
+    assert "flow_control" not in report
+
+
+async def test_legacy_replies_cannot_be_used_as_soc(rig):
+    adapter, run = rig
+    adapter.replies["222002"] = "7EC03415B00"
+    report = await run()
+    assert "soc" not in report["values"]
+    assert report["status"] == "malformed"
+
+
+async def test_disconnect_after_flow_restore_error(rig):
+    adapter, run = rig
+    adapter.replies["ATFCSM0"] = "ERROR"
+    report = await run(True)
+    assert report["status"] == "flow_control_error"
+    assert report["flow_control"] == "custom"
     adapter.disconnect.assert_awaited_once()

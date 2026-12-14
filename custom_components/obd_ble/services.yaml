@@ -21,7 +21,34 @@ twingo_test:
       selector:
         boolean:
     extended:
-      name: Includi anche le ipotesi Zoe su EVC e LBC
+      name: Includi anche corrente, temperature e SOC utente LBC
       default: false
       selector:
         boolean:
+    dashboard_soc:
+      name: SOC sul quadro (facoltativo)
+      selector:
+        number:
+          min: 0
+          max: 100
+          step: 1
+          unit_of_measurement: "%"
+          mode: box
+    dashboard_range:
+      name: Autonomia sul quadro (facoltativo)
+      selector:
+        number:
+          min: 0
+          max: 999
+          step: 1
+          unit_of_measurement: "km"
+          mode: box
+    dashboard_odometer:
+      name: Chilometri totali sul quadro (facoltativo)
+      selector:
+        number:
+          min: 0
+          max: 999999
+          step: 1
+          unit_of_measurement: "km"
+          mode: box

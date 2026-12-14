@@ -19,6 +19,15 @@ from custom_components.obd_ble.elm.transport import KNOWN_PROFILES
 from custom_components.obd_ble.vehicles.renault_twingo import TWINGO
 
 
+def lbc_reply(group: int, data: bytes) -> str:
+    """Segmenta dati di prova in frame ISO-TP classici su 7BB."""
+    message = bytes([0x61, group]) + data
+    frames = [bytes([0x10, len(message)]) + message[:6]]
+    for seq, pos in enumerate(range(6, len(message), 7), start=1):
+        frames.append(bytes([0x20 | seq]) + message[pos : pos + 7])
+    return "\r".join("7BB" + f.hex().upper() for f in frames)
+
+
 class Adapter:
     """Risposte di fantasia. Nessuna scansione e nessun collegamento fisico."""
 
@@ -28,18 +37,18 @@ class Adapter:
         "ATRV": "13.2V",
         "220207": "76306620207003039",
         "222006": "763056220063390",
-        "015B": "7EC03415B99",
-        "019A": "7EC1008419A06006400\r7EC21FF830000000000",
+        "222002": "7EC056220020BB8",
+        "223203": "7EC056232030320",
+        "223204": "7EC056232047FCE",
+        "222001": "7EC046220013C",
+        "2233F2": "7EC046233F240",
         "223206": "7EC046232065A",
         "223451": "7EC05623451008C",
         "2270D7": "77E056270D70320",
         "22703C": "77E0662703C003039",
         "22700C": "77E0662700C008200",
-        "229002": "7BB056290021770",
-        "229003": "7BB056290032328",
-        "229012": "7BB056290120410",
-        "229013": "7BB056290130400",
-        "229014": "7BB056290140420",
+        "2101": lbc_reply(1, (4875).to_bytes(2) + bytes(32) + (615000).to_bytes(4) + bytes(7)),
+        "2104": lbc_reply(4, bytes(72) + bytes([58, 61, 64])),
     }
 
     def __init__(self):
@@ -48,8 +57,8 @@ class Adapter:
             SimpleNamespace(
                 uuid=KNOWN_PROFILES[0].service_uuid,
                 characteristics=[
-                    SimpleNamespace(uuid="fff2", properties=["notify"]),
-                    SimpleNamespace(uuid="fff1", properties=["write"]),
+                    SimpleNamespace(uuid="fff1", properties=["notify"]),
+                    SimpleNamespace(uuid="fff2", properties=["write"]),
                 ],
             )
         ]
@@ -58,11 +67,11 @@ class Adapter:
         self.is_connected = True
 
     async def start_notify(self, char, notify):
-        assert char.uuid == "fff2"
+        assert char.uuid == "fff1"
         self.notify = notify
 
     async def write_gatt_char(self, char, data, response):
-        assert self.is_connected and char.uuid == "fff1" and response
+        assert self.is_connected and char.uuid == "fff2" and response
         cmd = data.decode().strip()
         assert cmd in self.replies or cmd.startswith("AT")
         packet = (self.replies.get(cmd, "OK") + "\r>").encode()
@@ -109,6 +118,9 @@ async def run(folder):
             "bms_sensor",
             "stationary",
             "extended",
+            "dashboard_soc",
+            "dashboard_range",
+            "dashboard_odometer",
         }
 
         assert entry.state is config_entries.ConfigEntryState.LOADED
@@ -123,6 +135,9 @@ async def run(folder):
                 "bms_sensor": "sensor.test_bms",
                 "stationary": True,
                 "extended": True,
+                "dashboard_soc": 62,
+                "dashboard_range": 140,
+                "dashboard_odometer": 12345,
             },
             blocking=True,
             return_response=True,
@@ -136,7 +151,14 @@ async def run(folder):
     entities = [
         state for state in hass.states.async_all("sensor") if state.entity_id != "sensor.test_bms"
     ]
-    assert len(entities) == 17 and all(
+    assert response["values"]["soc_lbc"] == 61.5
+    assert response["comparison"]["soc_lbc"]["delta"] == -0.5
+    assert response["comparison"]["soc"]["delta"] == -2
+    assert response["comparison"]["range"]["delta"] == 0
+    assert response["comparison"]["odometer"]["delta"] == 0
+    assert response["flow_control"] == "restored"
+    assert len(response["reads"]) == 14
+    assert len(entities) == 19 and all(
         e.state not in ("unknown", "unavailable") for e in entities
     ), entities
     result = await diagnostics.async_get_config_entry_diagnostics(hass, entry)

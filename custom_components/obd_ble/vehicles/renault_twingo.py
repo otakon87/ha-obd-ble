@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from .base import PidDefinition, VehicleProfile, s16, u16
+from .base import PidDefinition, VehicleProfile, u16, u32
 
 EVC = (0x7E4, 0x7EC)
 TDB = (0x743, 0x763)
@@ -24,12 +24,11 @@ def _signal(
     low: float,
     high: float,
     *,
-    flag: int = 0,
     precision: int = 1,
 ) -> PidDefinition:
     def decode(payload: bytes) -> float:
-        if len(payload) != size or (flag and not payload[0] & flag):
-            raise ValueError("Lunghezza errata o segnale non supportato")
+        if len(payload) != size:
+            raise ValueError("Lunghezza errata")
         value = read(payload)
         if not low <= value <= high:
             raise ValueError("Valore fuori intervallo")
@@ -56,11 +55,19 @@ def _distance(data: bytes) -> int:
     return int.from_bytes(data, "big")
 
 
-def _temperature(data: bytes) -> float:
-    return u16(data) / 16 - 40
+def _lbc_temperature(index: int) -> Callable[[bytes], float]:
+    def decode(data: bytes) -> float:
+        # The complete 61 04 response includes two bytes before our payload.
+        minimum, average, maximum = data[72:75]
+        if not 0 <= minimum <= average <= maximum <= 130 or maximum == 0:
+            raise ValueError("Terna di temperature LBC incoerente")
+        return data[index] - 40
+
+    return decode
 
 
-# 019A carries two independent support flags and requires ISO-TP reassembly.
+# Keep the observed requests before unconfirmed identifiers on each ECU.
+# Do not reuse the unsupported 015B or 019A, even as a fallback.
 STANDARD = (
     _signal(
         "odometer",
@@ -88,32 +95,21 @@ STANDARD = (
         18,
         precision=2,
     ),
-    _signal("soc", "SOC OBD", EVC, "015B", 1, lambda p: p[0] * 100 / 255, "%", "battery", 0, 100),
+    _signal("range", "Autonomia EVC", EVC, "223451", 2, u16, "km", "distance", 0, 450, precision=0),
+    _signal("soh", "SOH EVC", EVC, "223206", 1, lambda p: p[0], "%", None, 1, 100, precision=0),
+    # A zero reply is ambiguous on this car. Keep it in the transcript only.
     _signal(
-        "hv_voltage",
-        "Tensione batteria HV",
+        "soc",
+        "SOC batteria EVC",
         EVC,
-        "019A",
-        6,
-        lambda p: u16(p, 2) / 64,
-        "V",
-        "voltage",
-        150,
-        500,
-        flag=2,
-    ),
-    _signal(
-        "hv_current",
-        "Corrente batteria HV",
-        EVC,
-        "019A",
-        6,
-        lambda p: s16(p, 4) / 10,
-        "A",
-        "current",
-        -500,
-        500,
-        flag=4,
+        "222002",
+        2,
+        lambda p: u16(p) / 50,
+        "%",
+        "battery",
+        0.02,
+        100,
+        precision=2,
     ),
     _signal(
         "peb_voltage",
@@ -154,93 +150,103 @@ STANDARD = (
     ),
 )
 
-# Cross-model hypotheses. Never substitute them for an OBD measurement.
+# Cross-model hypotheses. Keep EVC and LBC readings distinct.
 CANDIDATES = (
     _signal(
-        "soh",
-        "SOH EVC ipotesi Zoe",
+        "hv_voltage",
+        "Tensione batteria HV EVC",
         EVC,
-        "223206",
+        "223203",
+        2,
+        lambda p: u16(p) / 2,
+        "V",
+        "voltage",
+        150,
+        500,
+    ),
+    _signal(
+        "hv_current",
+        "Corrente batteria HV EVC",
+        EVC,
+        "223204",
+        2,
+        lambda p: (u16(p) - 32768) / 4,
+        "A",
+        "current",
+        -500,
+        500,
+        precision=2,
+    ),
+    _signal(
+        "rack_temp",
+        "Temperatura supporto batteria EVC",
+        EVC,
+        "222001",
         1,
-        lambda p: p[0],
-        "%",
-        None,
-        1,
-        100,
+        lambda p: p[0] - 40,
+        "°C",
+        "temperature",
+        -39,
+        90,
         precision=0,
     ),
     _signal(
-        "range",
-        "Autonomia ipotesi Zoe",
+        "evc_temp_max",
+        "Temperatura massima batteria EVC",
         EVC,
-        "223451",
-        2,
-        u16,
-        "km",
-        "distance",
-        0,
-        450,
+        "2233F2",
+        1,
+        lambda p: p[0] - 40,
+        "°C",
+        "temperature",
+        -39,
+        90,
         precision=0,
     ),
     _signal(
         "soc_lbc",
-        "SOC LBC ipotesi Zoe",
+        "SOC utente LBC",
         LBC,
-        "229002",
-        2,
-        lambda p: u16(p) / 100,
+        "2101",
+        45,
+        lambda p: u32(p, 34) / 10000,
         "%",
         "battery",
-        0,
+        0.0001,
         100,
+        precision=2,
     ),
     _signal(
-        "soh_lbc",
-        "SOH LBC ipotesi Zoe",
+        "lbc_current",
+        "Corrente batteria LBC",
         LBC,
-        "229003",
-        2,
-        lambda p: u16(p) / 100,
-        "%",
-        None,
-        1,
-        100,
+        "2101",
+        45,
+        lambda p: (u16(p) - 5000) / 10,
+        "A",
+        "current",
+        -499.9,
+        500,
     ),
-    _signal(
-        "battery_temp",
-        "Temperatura media batteria ipotesi Zoe",
-        LBC,
-        "229012",
-        2,
-        _temperature,
-        "°C",
-        "temperature",
-        -40,
-        90,
-    ),
-    _signal(
-        "battery_temp_min",
-        "Temperatura minima batteria ipotesi Zoe",
-        LBC,
-        "229013",
-        2,
-        _temperature,
-        "°C",
-        "temperature",
-        -40,
-        90,
-    ),
-    _signal(
-        "battery_temp_max",
-        "Temperatura massima batteria ipotesi Zoe",
-        LBC,
-        "229014",
-        2,
-        _temperature,
-        "°C",
-        "temperature",
-        -40,
-        90,
+    *(
+        _signal(
+            key,
+            f"Temperatura {label} batteria LBC",
+            LBC,
+            "2104",
+            75,
+            _lbc_temperature(index),
+            "°C",
+            "temperature",
+            -40,
+            90,
+            precision=0,
+        )
+        for index, key, label in (
+            (72, "battery_temp_min", "minima"),
+            (73, "battery_temp", "media"),
+            (74, "battery_temp_max", "massima"),
+        )
     ),
 )
 
@@ -251,4 +257,20 @@ TWINGO = VehicleProfile(
     name="Renault Twingo III Electric 22 kWh (sperimentale, solo test manuale)",
     pids=STANDARD + CANDIDATES,
     manual_only=True,
+)
+
+# Key continuity is useful for HA dashboards, but cannot prove data continuity.
+SOURCES = {p.key: f"{p.tx_header:03X}/{p.mode:02X}{p.pid:0{p.pid_bytes * 2}X}" for p in TWINGO.pids}
+SOURCES["adapter_voltage"] = "ATRV"
+UNCHANGED_FROM_A1 = frozenset(
+    {
+        "odometer",
+        "aux_voltage",
+        "range",
+        "soh",
+        "peb_voltage",
+        "peb_odometer",
+        "inverter_temp",
+        "adapter_voltage",
+    }
 )

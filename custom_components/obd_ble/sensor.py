@@ -18,6 +18,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from . import ObdBleConfigEntry
 from .coordinator import ObdBleCoordinator
 from .entity import ObdBleEntity
+from .vehicles.renault_twingo import SOURCES, UNCHANGED_FROM_A1
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -129,6 +130,12 @@ class ObdValueSensor(ObdBleEntity, RestoreSensor):
                 state = await self.async_get_last_state()
                 if not state or not (stamp := state.attributes.get("sampled_at")):
                     return
+                source = state.attributes.get("obd_source")
+                if source is None:
+                    if self._key not in UNCHANGED_FROM_A1:
+                        return
+                elif source != SOURCES[self._key]:
+                    return
                 self._restored_time = stamp
             self._restored_value = float(stored.native_value)
 
@@ -140,6 +147,7 @@ class ObdValueSensor(ObdBleEntity, RestoreSensor):
         test = self.coordinator.last_test or {}
         return {
             "verified": False,
+            "obd_source": SOURCES[self._key],
             "sampled_at": stamp,
             "in_last_test": self._key in test.get("timestamps", {}),
         }

@@ -1,6 +1,7 @@
 """HA lifecycle with no actual BLE hardware."""
 
 from datetime import timedelta
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -12,8 +13,9 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.obd_ble.const import CONF_PROFILE, DOMAIN
 from custom_components.obd_ble.diagnostics import async_get_config_entry_diagnostics
-from custom_components.obd_ble.twingo import SERVICE
-from custom_components.obd_ble.vehicles.renault_twingo import TWINGO
+from custom_components.obd_ble.sensor import ObdValueSensor
+from custom_components.obd_ble.twingo import SERVICE, _compare
+from custom_components.obd_ble.vehicles.renault_twingo import SOURCES, TWINGO
 
 
 async def test_manual_entry_and_bms_guard(hass):
@@ -98,4 +100,62 @@ async def test_manual_entry_and_bms_guard(hass):
         assert old.state == soc.state and old.attributes["sampled_at"] == when
         assert not old.attributes["in_last_test"]
         assert entry.runtime_data.data.last_success.isoformat() == when
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+def test_comparison_does_not_substitute_or_mix_sources():
+    values = {"soc_lbc": 67.24, "range": 123, "odometer": 1000, "peb_odometer": 1001}
+    comparisons = _compare(
+        values, {"dashboard_soc": 67, "dashboard_range": 122, "dashboard_odometer": 1000}
+    )
+    assert comparisons["soc"] == {"dashboard": 67, "measured": None, "delta": None}
+    assert comparisons["soc_lbc"]["delta"] == 0.24
+    assert comparisons["range"]["delta"] == 1
+    assert comparisons["odometer"]["delta"] == 0 and comparisons["peb_odometer"]["delta"] == 1
+    assert "soc" not in values
+    assert _compare(values, {}) == {}
+
+
+@pytest.mark.parametrize(
+    ("key", "source", "raw", "expected"),
+    [
+        ("soc", None, 0, "unknown"),
+        ("soc", "7E4/015B", 22, "unknown"),
+        ("soc", "7E4/222002", 33, "33.0"),
+        ("soc_lbc", None, 34, "unknown"),
+        ("range", None, 175, "175.0"),
+        ("range", "7E4/0000", 135, "unknown"),
+    ],
+)
+async def test_restore_sensor_after_upgrade(hass, key, source, raw, expected):
+    address = ":".join(["00"] * 6)
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Twingo",
+        unique_id=address,
+        data={CONF_ADDRESS: address, CONF_PROFILE: TWINGO.key},
+    )
+    entry.add_to_hass(hass)
+    stamp = "2026-03-01T10:00:00+00:00"
+
+    async def data(sensor):
+        return SimpleNamespace(native_value=raw) if sensor._key == key else None
+
+    async def state(sensor):
+        return SimpleNamespace(attributes={"obd_source": source, "sampled_at": stamp})
+
+    with (
+        patch.object(ObdValueSensor, "async_get_last_sensor_data", data),
+        patch.object(ObdValueSensor, "async_get_last_state", state),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        restored = next(
+            s
+            for s in hass.states.async_all("sensor")
+            if s.attributes.get("obd_source") == SOURCES[key]
+        )
+        assert restored.state == expected
+        assert restored.attributes["sampled_at"] == (None if expected == "unknown" else stamp)
+        assert not restored.attributes["in_last_test"]
         assert await hass.config_entries.async_unload(entry.entry_id)

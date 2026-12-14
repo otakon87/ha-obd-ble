@@ -11,7 +11,7 @@ PIDS = {p.key: p for p in PROFILE.pids}
 
 
 def test_manual_only():
-    assert PROFILE.manual_only and len(PIDS) == 15
+    assert PROFILE.manual_only and len(PIDS) == 17
     assert all(not pid.verified and pid.rx_header is not None for pid in PROFILE.pids)
     with pytest.raises(ValueError):
         replace(PROFILE.pids[0], rx_header=0x800)
@@ -21,14 +21,14 @@ def test_manual_only():
     ("key", "raw", "expected"),
     [
         ("odometer", "012345", 74565),
-        ("soc", "FF", 100),
-        ("soc", "00", 0),
-        ("hv_current", "04000000FF38", -20),
-        ("hv_current", "0400000000C8", 20),
-        ("hv_voltage", "020064000000", 400),
+        ("soc", "1388", 100),
+        ("soc", "0BB8", 60),
+        ("hv_current", "7FB0", -20),
+        ("hv_current", "8050", 20),
+        ("hv_voltage", "0320", 400),
         ("soh", "60", 96),
         ("range", "00A0", 160),
-        ("battery_temp_min", "0200", -8),
+        ("battery_temp_min", "00" * 72 + "202731", -8),
         ("inverter_temp", "008200", 25),
         ("peb_voltage", "02BC", 350),
         ("aux_voltage", "30D4", 12.5),
@@ -45,15 +45,21 @@ def test_decode(key, raw, expected):
 @pytest.mark.parametrize(
     ("key", "raw"),
     [
-        ("hv_current", "020064000000"),
-        ("hv_voltage", "040064000000"),
-        ("hv_voltage", "0200FFFF0000"),
-        ("hv_current", "040064007FFF"),
+        ("hv_current", "0000"),
+        ("soc", "0000"),
+        ("soc", "00"),
+        ("soc", "1389"),
+        ("hv_voltage", "0000"),
+        ("hv_voltage", "FFFF"),
+        ("hv_current", "FFFF"),
         ("odometer", "FFFFFF"),
         ("soc_lbc", "2711"),
         ("soh", "FF"),
         ("range", "FFFF"),
-        ("battery_temp", "FFFF"),
+        ("battery_temp", "00" * 72 + "403D41"),
+        ("battery_temp", "00" * 75),
+        ("soc_lbc", "00" * 45),
+        ("soc_lbc", "00" * 34 + "FFFFFFFF" + "00" * 7),
     ],
 )
 def test_invalid_signals(key, raw):
@@ -68,3 +74,12 @@ def test_corrupt_isotp():
         assert not assemble_isotp_messages([(0x7EC, bytes.fromhex(f)) for f in parts], 0x7EC)
     with pytest.raises(ObdDecodeError):
         extract_payload([bytes.fromhex("7F0131")], 0x22, 0x3206, 2)
+
+
+def test_long_lbc_payloads():
+    data = (5030).to_bytes(2) + bytes(32) + (578123).to_bytes(4) + bytes(7)
+    assert PIDS["soc_lbc"].decode(data) == pytest.approx(57.8123)
+    assert PIDS["lbc_current"].decode(data) == 3
+    for wrong in (data[:-1], data + b"\x00"):
+        with pytest.raises(ValueError):
+            PIDS["soc_lbc"].decode(wrong)

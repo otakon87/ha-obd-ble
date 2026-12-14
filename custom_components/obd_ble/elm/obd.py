@@ -162,7 +162,10 @@ class ObdSession:
     def elm(self) -> Elm327:
         return self._elm
 
-    async def _apply_header(self, tx_header: int, rx_header: int) -> None:
+    async def select_header(self, tx_header: int, rx_header: int) -> None:
+        """Select a physical route before configuring flow control or querying."""
+        if not (0 <= tx_header <= 0x7FF and 0 <= rx_header <= 0x7FF):
+            raise ValueError("Only 11-bit CAN headers are supported")
         if (tx_header, rx_header) == self._current_header:
             return
         self._current_header = None
@@ -199,9 +202,7 @@ class ObdSession:
     ) -> bytes:
         """Request mode/pid from the module at tx_header; return payload bytes."""
         rx_header = tx_header + 8 if rx_header is None else rx_header
-        if not (0 <= tx_header <= 0x7FF and 0 <= rx_header <= 0x7FF):
-            raise ValueError("Only 11-bit CAN headers are supported")
-        await self._apply_header(tx_header, rx_header)
+        await self.select_header(tx_header, rx_header)
         request = f"{mode:02X}{pid:0{pid_bytes * 2}X}"
         lines = await self._elm.command(request, timeout=timeout)
 

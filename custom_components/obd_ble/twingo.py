@@ -38,6 +38,26 @@ def _healthy(hass: HomeAssistant, entity_id: str) -> bool:
     return numeric and 0 <= age <= BMS_MAX_AGE
 
 
+def _compare(values: dict, data: dict) -> dict:
+    """Compare only fresh samples. Never fill missing measurements from the dashboard."""
+    comparison = {}
+    for reference, keys in (
+        ("dashboard_soc", ("soc", "soc_lbc")),
+        ("dashboard_range", ("range",)),
+        ("dashboard_odometer", ("odometer", "peb_odometer")),
+    ):
+        if reference not in data:
+            continue
+        for key in keys:
+            value = values.get(key)
+            comparison[key] = {
+                "dashboard": data[reference],
+                "measured": value,
+                "delta": round(value - data[reference], 4) if value is not None else None,
+            }
+    return comparison
+
+
 def register_test(hass: HomeAssistant) -> None:
     lock = asyncio.Lock()
     ready = 0.0
@@ -80,6 +100,7 @@ def register_test(hass: HomeAssistant) -> None:
                 )
             finally:
                 ready = hass.loop.time() + COOLDOWN
+        report["comparison"] = _compare(report["values"], call.data)
         after = hass.states.get(sensor_id)
         report["bms"] = {
             "max_age_s": BMS_MAX_AGE,
@@ -115,6 +136,15 @@ def register_test(hass: HomeAssistant) -> None:
                 vol.Required("bms_sensor"): cv.entity_id,
                 vol.Required("stationary"): vol.All(bool, vol.In([True])),
                 vol.Optional("extended", default=False): bool,
+                vol.Optional("dashboard_soc"): vol.All(
+                    vol.Coerce(float), vol.Range(min=0, max=100)
+                ),
+                vol.Optional("dashboard_range"): vol.All(
+                    vol.Coerce(float), vol.Range(min=0, max=999)
+                ),
+                vol.Optional("dashboard_odometer"): vol.All(
+                    vol.Coerce(float), vol.Range(min=0, max=999999)
+                ),
             }
         ),
         supports_response=SupportsResponse.ONLY,
