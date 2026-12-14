@@ -32,6 +32,7 @@ from homeassistant.util import dt as dt_util
 from .const import (
     CONF_CHARGING_INTERVAL,
     CONF_IDLE_INTERVAL,
+    CONF_VEHICLE_KEY,
     CONF_VIN,
     DEFAULT_CHARGING_INTERVAL_SECONDS,
     DEFAULT_IDLE_INTERVAL_SECONDS,
@@ -68,6 +69,8 @@ class ObdBleCoordinator(DataUpdateCoordinator[VehicleData]):
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry, profile: VehicleProfile) -> None:
         self.address: str = entry.data[CONF_ADDRESS]
+        self.vehicle_key = entry.data.get(CONF_VEHICLE_KEY, self.address)
+        self.test_active = False
         self.profile = profile
         self._idle_interval = timedelta(
             seconds=entry.options.get(CONF_IDLE_INTERVAL, DEFAULT_IDLE_INTERVAL_SECONDS)
@@ -90,6 +93,8 @@ class ObdBleCoordinator(DataUpdateCoordinator[VehicleData]):
             self._charging_interval,
         )
         self._vin: str | None = entry.data.get(CONF_VIN)
+        self.last_adapter: dict | None = None
+        self.last_vehicle: dict | None = None
         self.last_test: dict | None = None
         self.last_transcript: list[tuple[str, str]] = []
         self._was_present = False
@@ -149,9 +154,7 @@ class ObdBleCoordinator(DataUpdateCoordinator[VehicleData]):
             entity_entry = registry.async_get(entity_id)
             return entity_entry is not None and entity_entry.disabled_by is None
 
-        keys = {
-            pid.key for pid in self.profile.pids if is_enabled(pid.key, pid.enabled_default)
-        }
+        keys = {pid.key for pid in self.profile.pids if is_enabled(pid.key, pid.enabled_default)}
         for derived in self.profile.derived:
             if is_enabled(derived.key, derived.enabled_default):
                 keys.update(derived.inputs)
@@ -194,9 +197,7 @@ class ObdBleCoordinator(DataUpdateCoordinator[VehicleData]):
                 adapter_voltage = await elm.voltage()
 
                 for header in self.profile.headers:
-                    pids = [
-                        p for p in self.profile.pids_for_header(header) if p.key in poll_keys
-                    ]
+                    pids = [p for p in self.profile.pids_for_header(header) if p.key in poll_keys]
                     if not pids:
                         continue
                     group_awake = await self._poll_group(session, pids, values)
@@ -252,7 +253,10 @@ class ObdBleCoordinator(DataUpdateCoordinator[VehicleData]):
                         raise previous
                     try:
                         payload = await session.query(
-                            pid.mode, pid.pid, pid_bytes=pid.pid_bytes, tx_header=pid.tx_header,
+                            pid.mode,
+                            pid.pid,
+                            pid_bytes=pid.pid_bytes,
+                            tx_header=pid.tx_header,
                             rx_header=pid.rx_header,
                         )
                     except (NoDataError, NegativeResponseError) as err:
@@ -262,9 +266,7 @@ class ObdBleCoordinator(DataUpdateCoordinator[VehicleData]):
                 values[pid.key] = pid.decode(payload)
             except NoDataError:
                 if index == 0:
-                    _LOGGER.debug(
-                        "Module %03X not answering; skipping group", pid.tx_header
-                    )
+                    _LOGGER.debug("Module %03X not answering; skipping group", pid.tx_header)
                     return False
                 _LOGGER.debug("%s: NO DATA", pid.key)
             except NegativeResponseError as err:
@@ -280,9 +282,7 @@ class ObdBleCoordinator(DataUpdateCoordinator[VehicleData]):
             return
         self._vin = vin
         entry = self.config_entry
-        self.hass.config_entries.async_update_entry(
-            entry, data={**entry.data, CONF_VIN: vin}
-        )
+        self.hass.config_entries.async_update_entry(entry, data={**entry.data, CONF_VIN: vin})
         device_registry = dr.async_get(self.hass)
         device = device_registry.async_get_device(identifiers={(DOMAIN, self.address)})
         if device is not None:

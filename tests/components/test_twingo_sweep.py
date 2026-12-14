@@ -17,7 +17,12 @@ def rig(monkeypatch):
     adapter = Adapter()
     adapter.replies = dict(adapter.replies)
     adapter.disconnect = AsyncMock(wraps=adapter.disconnect)
-    monkeypatch.setattr("bleak.BleakClient", lambda *args, **kwargs: adapter)
+
+    def client(device, disconnected_callback):
+        adapter.on_disconnect = disconnected_callback
+        return adapter
+
+    monkeypatch.setattr("bleak.BleakClient", client)
     monkeypatch.setattr(sweep, "GAP_SECONDS", 0)
     monkeypatch.setattr(sweep, "GUARD_SECONDS", 0.005)
 
@@ -147,8 +152,7 @@ async def test_interrupt(rig, monkeypatch, reason):
     async def hang(*args, **kwargs):
         started.set()
         if reason == "disconnect":
-            transport = adapter.notify.__self__
-            transport._on_disconnect(adapter)
+            adapter.on_disconnect(adapter)
         else:
             await asyncio.Event().wait()
 

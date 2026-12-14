@@ -2,18 +2,73 @@
   "domain": "obd_ble",
   "name": "OBD BLE Vehicle Monitor",
   "bluetooth": [
-    { "local_name": "VEEPEAK*", "connectable": true },
-    { "local_name": "OBDCheck*", "connectable": true },
-    { "local_name": "OBDII*", "connectable": true }
+    {
+      "local_name": "VEEPEAK*",
+      "connectable": true
+    },
+    {
+      "local_name": "OBDCheck*",
+      "connectable": true
+    },
+    {
+      "local_name": "OBDII*",
+      "connectable": true
+    },
+    {
+      "local_name": "IOS-Vlink*",
+      "connectable": true
+    },
+    {
+      "local_name": "IOS-VLINK*",
+      "connectable": true
+    },
+    {
+      "local_name": "iOS-Vlink*",
+      "connectable": true
+    },
+    {
+      "local_name": "Vgate*",
+      "connectable": true
+    },
+    {
+      "local_name": "VGATE*",
+      "connectable": true
+    },
+    {
+      "local_name": "iCar Pro*",
+      "connectable": true
+    },
+    {
+      "local_name": "Veepeak*",
+      "connectable": true
+    },
+    {
+      "service_uuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+      "connectable": true
+    },
+    {
+      "service_uuid": "000018f0-0000-1000-8000-00805f9b34fb",
+      "connectable": true
+    }
   ],
-  "codeowners": ["@Jmann235"],
+  "codeowners": [
+    "@Jmann235"
+  ],
   "config_flow": true,
-  "dependencies": ["bluetooth_adapters", "frontend", "http"],
+  "dependencies": [
+    "bluetooth_adapters",
+    "frontend",
+    "http"
+  ],
   "documentation": "https://github.com/otakon87/ha-obd-ble/blob/feature/renault-twingo-electric/docs/TWINGO_TEST.md",
   "integration_type": "device",
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/otakon87/ha-obd-ble/issues",
-  "loggers": ["custom_components.obd_ble"],
-  "requirements": ["bleak-retry-connector>=3.4.0"],
-  "version": "0.3.1a3"
+  "loggers": [
+    "custom_components.obd_ble"
+  ],
+  "requirements": [
+    "bleak-retry-connector>=3.4.0"
+  ],
+  "version": "0.3.1a4"
 }

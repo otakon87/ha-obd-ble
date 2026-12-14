@@ -78,8 +78,9 @@ class Elm327:
         """Send one command, return cleaned response lines (prompt stripped)."""
         async with self._lock:
             self._transport.clear_buffer()
-            await self._transport.write(cmd.encode("ascii") + b"\r")
-            raw = await self._transport.read_until(PROMPT, timeout=timeout)
+            async with asyncio.timeout(timeout):
+                await self._transport.write(cmd.encode("ascii") + b"\r")
+                raw = await self._transport.read_until(PROMPT, timeout=timeout)
 
         text = raw.decode("ascii", errors="replace")
         self.transcript.append((cmd, text))
@@ -107,6 +108,13 @@ class Elm327:
             raise NoDataError(f"{cmd!r} -> no response from vehicle")
         if joined.strip() == "?":
             raise ElmCommandError(f"adapter did not understand {cmd!r}")
+
+    async def identify(self) -> str | None:
+        """Return just a recognized ELM/STN version, never arbitrary adapter data."""
+        for line in await self.command("ATI"):
+            if match := re.fullmatch(r"(?:ELM327|STN[0-9]{4})(?: V?[0-9.]{1,8})?", line, re.I):
+                return match[0].upper()
+        return None
 
     async def initialize(self) -> str:
         """Reset and configure the adapter; returns the identification banner."""

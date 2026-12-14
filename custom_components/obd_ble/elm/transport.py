@@ -4,7 +4,7 @@ The adapter exposes a UART-like service: one characteristic we write commands
 to and one that notifies response bytes. Vendors disagree on which UUID is
 which (Veepeak documentation and community projects contradict each other on
 FFF1/FFF2 direction), so characteristics are selected by their GATT
-properties, not by UUID.
+properties. Guarded connections additionally require a known service and UUID pair.
 """
 
 from __future__ import annotations
@@ -17,7 +17,10 @@ from dataclasses import dataclass
 import bleak
 from bleak.backends.characteristic import BleakGATTCharacteristic
 from bleak.backends.device import BLEDevice
+from bleak.exc import BleakError
 from bleak_retry_connector import establish_connection
+
+from .adapters import AUTO, LAYOUTS, VGATE, Layout, resolve, uuid128
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -25,6 +28,8 @@ NOTIFY_PROPERTIES = frozenset({"notify", "indicate"})
 WRITE_PROPERTIES = frozenset({"write", "write-without-response"})
 
 DEFAULT_READ_TIMEOUT = 5.0
+CONNECT_TIMEOUT = 12.0
+RETRY_DELAY = 3.0
 
 
 @dataclass(frozen=True)
@@ -41,6 +46,7 @@ KNOWN_PROFILES: tuple[AdapterProfile, ...] = (
         name="Veepeak OBDCheck BLE/BLE+ (STN) and common FFF0 adapters",
         service_uuid="0000fff0-0000-1000-8000-00805f9b34fb",
     ),
+    AdapterProfile(name=LAYOUTS[VGATE].label, service_uuid=uuid128(LAYOUTS[VGATE].service)),
     AdapterProfile(
         name="LeLink / HM-10 style FFE0 adapters",
         service_uuid="0000ffe0-0000-1000-8000-00805f9b34fb",
@@ -60,6 +66,10 @@ class BleTransportError(Exception):
     """Transport-level failure (connect, characteristic discovery, I/O)."""
 
 
+class GuardStopped(BleTransportError):
+    """External health guard tripped before a command."""
+
+
 class BleDisconnectedError(BleTransportError):
     """The adapter dropped the connection mid-exchange."""
 
@@ -67,7 +77,17 @@ class BleDisconnectedError(BleTransportError):
 class BleSerialTransport:
     """Byte-stream interface over a BLE notify/write characteristic pair."""
 
-    def __init__(self, device_factory: DeviceFactory, name: str = "OBD BLE adapter") -> None:
+    def __init__(
+        self, device_factory: DeviceFactory, name: str = "OBD BLE adapter", *, model: str = AUTO
+    ) -> None:
+        self.guard: Callable[[], bool] | None = None
+        self.model = model
+        self.layout: Layout | None = None
+        self.attempts = 0
+        self.failure: str | None = None
+        self.cleanup_uncertain = False
+        self.gatt: dict = {}
+        self._use_response = False
         self._device_factory = device_factory
         self._name = name
         self._client: bleak.BleakClient | None = None
@@ -89,7 +109,34 @@ class BleSerialTransport:
             if char is not None
         }
 
-    async def connect(self, *, single_fff0: bool = False) -> None:
+    async def connect_guarded(
+        self, healthy: Callable[[], bool], retry: Callable[[], bool] | None = None
+    ) -> None:
+        """One optional reconnect during GATT setup, never replay a command."""
+        self.guard = healthy
+        for attempt in range(2):
+            if not healthy():
+                raise GuardStopped
+            try:
+                async with asyncio.timeout(CONNECT_TIMEOUT):
+                    await self.connect(guarded=True)
+                return
+            except TimeoutError:
+                raise
+            except (BleakError, OSError):
+                if attempt or retry is None or not healthy():
+                    raise
+                async with asyncio.timeout(4):
+                    await self.disconnect(strict=True)
+                await asyncio.sleep(RETRY_DELAY)
+                if not healthy():
+                    raise GuardStopped from None
+                if not retry():
+                    raise
+                self.layout = None
+                self.gatt = {}
+
+    async def connect(self, *, guarded: bool = False) -> None:
         device = await self._device_factory()
         if device is None:
             raise BleTransportError("BLE device not found / not in range")
@@ -98,7 +145,8 @@ class BleSerialTransport:
         self._buffer.clear()
         self._data_event = asyncio.Event()
 
-        if single_fff0:
+        if guarded:
+            self.attempts += 1
             # One attempt, including transient errors. Retain the client during
             # connect so that the sweep can clean up on cancellation.
             client = bleak.BleakClient(device, disconnected_callback=self._on_disconnect)
@@ -111,27 +159,84 @@ class BleSerialTransport:
             self._client = client
 
         try:
-            self._rx_char, self._tx_char = self._resolve_characteristics(
-                client, KNOWN_PROFILES[0].service_uuid if single_fff0 else None
+            if guarded:
+                try:
+                    self.layout, self._rx_char, self._tx_char = resolve(client.services, self.model)
+                except ValueError as err:
+                    self.failure = str(err)
+                    # Only report recognized GATT identifiers. Avoid names, MACs
+                    # and arbitrary vendor data even on a mismatched peripheral.
+                    self.gatt = {
+                        "observed": [
+                            {
+                                "service": layout.service,
+                                "characteristics": [
+                                    {
+                                        "id": uuid128(c.uuid)[4:8],
+                                        "properties": sorted(
+                                            set(c.properties)
+                                            & (NOTIFY_PROPERTIES | WRITE_PROPERTIES)
+                                        ),
+                                    }
+                                    for c in service.characteristics
+                                    if uuid128(c.uuid)
+                                    in {uuid128(layout.notify), uuid128(layout.write)}
+                                ][:4],
+                            }
+                            for service in client.services
+                            for layout in LAYOUTS.values()
+                            if uuid128(service.uuid) == uuid128(layout.service)
+                        ][:4]
+                    }
+                    raise BleTransportError(self.failure) from err
+            else:
+                self._rx_char, self._tx_char = self._resolve_characteristics(client)
+            props = self._tx_char.properties
+            self._use_response = "write-without-response" not in props or bool(
+                self.layout and self.layout.prefer_response and "write" in props
             )
-            await client.start_notify(self._rx_char, self._on_notify)
+            if self.layout:
+                self.gatt = {
+                    "layout": self.layout.key,
+                    "service": uuid128(self.layout.service),
+                    **self.characteristics,
+                    "write_response": self._use_response,
+                    "standby": self.layout.standby,
+                    "wake": self.layout.wake,
+                }
+
+            def notify(char, data):
+                # Discard late fragments from an abandoned connection.
+                if self._client is client:
+                    self._on_notify(char, data)
+
+            await client.start_notify(self._rx_char, notify)
         except Exception:
-            if not single_fff0:
+            if not guarded:
                 await self.disconnect()
             raise
 
     def _on_disconnect(self, _client: bleak.BleakClient) -> None:
+        if _client is not self._client:
+            return
         self._disconnected = True
         self._data_event.set()
 
     def _on_notify(self, _char: BleakGATTCharacteristic, data: bytearray) -> None:
+        if self._disconnected or self._client is None:
+            return
+        if self.guard and len(self._buffer) + len(data) > 4096:
+            self.failure = "response_too_large"
+            self._buffer.clear()
+            self._disconnected = True
+            self._data_event.set()
+            return
         self._buffer.extend(data)
         self._data_event.set()
 
     @staticmethod
     def _resolve_characteristics(
         client: bleak.BleakClient,
-        required_service: str | None = None,
     ) -> tuple[BleakGATTCharacteristic, BleakGATTCharacteristic]:
         """Pick (rx, tx) characteristics by GATT properties.
 
@@ -144,8 +249,6 @@ class BleSerialTransport:
         ordered = sorted(services, key=lambda s: s.uuid.lower() not in known)
 
         for service in ordered:
-            if required_service and service.uuid.lower() != required_service:
-                continue
             rx = next(
                 (c for c in service.characteristics if NOTIFY_PROPERTIES & set(c.properties)),
                 None,
@@ -164,10 +267,10 @@ class BleSerialTransport:
 
     async def write(self, data: bytes) -> None:
         client = self._client
-        if client is None or self._tx_char is None or not client.is_connected:
+        if self._disconnected or client is None or self._tx_char is None or not client.is_connected:
             raise BleDisconnectedError("not connected")
 
-        use_response = "write-without-response" not in self._tx_char.properties
+        use_response = self._use_response
         try:
             max_len = self._tx_char.max_write_without_response_size if not use_response else 20
         except Exception:
@@ -176,6 +279,8 @@ class BleSerialTransport:
             max_len = 20
 
         for offset in range(0, len(data), max_len):
+            if self.guard and not self.guard():
+                raise GuardStopped
             await client.write_gatt_char(
                 self._tx_char, data[offset : offset + max_len], response=use_response
             )
@@ -221,10 +326,12 @@ class BleSerialTransport:
         self._tx_char = None
         if client is None:
             return
+        self.cleanup_uncertain = True
         try:
             await client.disconnect()
             if strict and client.is_connected:
                 raise BleTransportError("disconnect not confirmed")
+            self.cleanup_uncertain = False
         except Exception as err:
             if strict:
                 raise

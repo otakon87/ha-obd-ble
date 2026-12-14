@@ -9,9 +9,10 @@ from datetime import UTC, datetime
 
 from bleak.exc import BleakError
 
+from ..elm.adapters import VEEPEAK
 from ..elm.elm327 import Elm327, ElmError, NoDataError
 from ..elm.obd import NegativeResponseError, ObdDecodeError, ObdSession, parse_frame_line
-from ..elm.transport import BleSerialTransport, BleTransportError
+from ..elm.transport import BleSerialTransport, BleTransportError, GuardStopped
 from .renault_twingo import BCB, EVC, LBC, LBC29, PROBES, plan
 
 SESSION_SECONDS = 40
@@ -77,22 +78,28 @@ async def _read(
     session: ObdSession,
     signals: tuple,
     healthy: Callable[[], bool],
+    retry: Callable[[], bool] | None,
 ) -> None:
     report["stage"] = "gatt"
-    async with asyncio.timeout(12):
-        await transport.connect(single_fff0=True)
-    report["fff0"] = transport.characteristics
+    await transport.connect_guarded(healthy, retry)
+    if transport.layout and transport.layout.key == VEEPEAK:
+        report["fff0"] = transport.characteristics
     report["stage"] = "elm"
-    await elm.initialize()
-    identity = await elm.command("ATI")
-    if not any(re.search(r"ELM327|STN[0-9]{4}", s, re.I) for s in identity):
+    if report["probe"] != "adapter":
+        await elm.initialize()
+    identity = await elm.identify()
+    if not identity:
         report["status"] = "unrecognized_adapter"
         return
+    report["adapter"]["identity"] = identity
     voltage = await elm.voltage()
     if voltage is not None and 6 <= voltage <= 18:
         report["adapter_voltage"] = voltage
         report["timestamps"]["adapter_voltage"] = _now()
 
+    if report["probe"] == "adapter":
+        report["status"] = "ok"
+        return
     probe_keys = {p.key for p in PROBES[report["probe"]]}
     report["stage"] = "obd"
     silent = 0
@@ -222,13 +229,18 @@ async def run_sweep(
     extended: bool,
     healthy: Callable[[], bool],
     probe: str = "none",
+    retry: Callable[[], bool] | None = None,
 ) -> dict:
     """Always release the client, including on cancellation and setup failure."""
-    signals = plan(extended, probe)
+    if probe == "adapter" and extended:
+        raise ValueError("Adapter check cannot query a vehicle")
+    signals = () if probe == "adapter" else plan(extended, probe)
     elm = Elm327(transport)
     session = ObdSession(elm, strict=True)
     report = {
         "started": _now(),
+        "adapter": {"selected": transport.model, "attempts": 0, "identity": None},
+        "vehicle": {"attempted": False, "verified": False},
         "extended": extended,
         "probe": probe,
         "verified": False,
@@ -239,7 +251,7 @@ async def run_sweep(
         "status": "bms_stop",
         "disconnect": "not_started",
     }
-    if probe != "none":
+    if probe not in ("none", "adapter"):
         report["probe_values"] = {}
     if not healthy():
         return report
@@ -257,7 +269,7 @@ async def run_sweep(
     async def read_and_restore() -> None:
         report["status"] = "running"
         try:
-            await _read(transport, elm, report, session, signals, healthy)
+            await _read(transport, elm, report, session, signals, healthy, retry)
         except ElmError:
             await restore_protocol()
             raise
@@ -280,6 +292,8 @@ async def run_sweep(
                     break
             else:
                 await worker
+    except GuardStopped:
+        report["status"] = "bms_stop"
     except TimeoutError:
         report["status"] = "timeout"
     except (BleakError, BleTransportError, ElmError, OSError, ValueError) as err:
@@ -293,15 +307,40 @@ async def run_sweep(
             try:
                 async with asyncio.timeout(CLOSE_SECONDS):
                     await transport.disconnect(strict=True)
-                report["disconnect"] = "ok"
+                report["disconnect"] = "unconfirmed" if transport.cleanup_uncertain else "ok"
             except Exception:
                 report["disconnect"] = "unconfirmed"
             report["transcript"] = _transcript(elm)
-            report["finished"] = _now()
             if session.extended:
                 report["protocol"] = "unconfirmed"
-            if probe != "none":
+            if probe not in ("none", "adapter"):
                 _evaluate_probe(report)
+            link_error = report["status"] in {
+                "BleakError",
+                "BleTransportError",
+                "BleDisconnectedError",
+                "timeout",
+                "ElmCommandError",
+                "ElmProtocolError",
+                "OSError",
+            }
+            report["adapter"].update(
+                attempts=transport.attempts,
+                gatt=transport.gatt,
+                error=transport.failure,
+                voltage=report.get("adapter_voltage"),
+                disconnect=report["disconnect"],
+                status=report["status"] if report["stage"] != "obd" or link_error else "ready",
+                started=report["started"],
+            )
+            report["vehicle"].update(
+                attempted=bool(report["reads"]),
+                requests=len(report["reads"]),
+                status=("interrupted" if link_error else report["status"])
+                if report["stage"] == "obd"
+                else "not_tested",
+            )
+            report["finished"] = _now()
             attempted = {(r["tx"], r["request"]) for r in report["reads"]}
             report["not_attempted"] = sorted(
                 cmd

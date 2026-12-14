@@ -15,7 +15,7 @@ from homeassistant.helpers.service import async_get_all_descriptions
 
 from custom_components import obd_ble
 from custom_components.obd_ble import config_flow, diagnostics
-from custom_components.obd_ble.elm.transport import KNOWN_PROFILES
+from custom_components.obd_ble.elm.adapters import VEEPEAK, VGATE, uuid128
 from custom_components.obd_ble.vehicles.renault_twingo import TWINGO
 
 
@@ -61,14 +61,26 @@ class Adapter:
         "2104": lbc_reply(4, bytes(72) + bytes([58, 61, 64])),
     }
 
-    def __init__(self):
+    def __init__(self, model=VEEPEAK):
         self.is_connected = False
+        self.commands = []
+        self.replies = dict(self.replies)
+        if model == VGATE:
+            self.replies["ATI"] = "ELM327 v2.3"
+            self.replies["ATZ"] = "ELM327 v2.3"
+            self.rx = uuid128("2af0")
+            self.tx = uuid128("2af1")
+            service = uuid128("18f0")
+        else:
+            self.rx = "fff1"
+            self.tx = "fff2"
+            service = uuid128("fff0")
         self.services = [
             SimpleNamespace(
-                uuid=KNOWN_PROFILES[0].service_uuid,
+                uuid=service,
                 characteristics=[
-                    SimpleNamespace(uuid="fff1", properties=["notify"]),
-                    SimpleNamespace(uuid="fff2", properties=["write"]),
+                    SimpleNamespace(uuid=self.rx, properties=["notify"]),
+                    SimpleNamespace(uuid=self.tx, properties=["write", "read"]),
                 ],
             )
         ]
@@ -77,22 +89,24 @@ class Adapter:
         self.is_connected = True
 
     async def start_notify(self, char, notify):
-        assert char.uuid == "fff1"
+        assert char.uuid == self.rx
+        self.notifier = char
         self.notify = notify
 
     async def write_gatt_char(self, char, data, response):
-        assert self.is_connected and char.uuid == "fff2" and response
+        assert self.is_connected and char.uuid == self.tx and response
         cmd = data.decode().strip()
+        self.commands.append(cmd)
         assert cmd in self.replies or cmd.startswith("AT")
         packet = (self.replies.get(cmd, "OK") + "\r>").encode()
-        self.notify(char, packet[:3])
-        self.notify(char, packet[3:])
+        self.notify(self.notifier, packet[:3])
+        self.notify(self.notifier, packet[3:])
 
     async def disconnect(self):
         self.is_connected = False
 
 
-async def run(folder, probe="none"):
+async def run(folder, probe="none", model=VEEPEAK):
     Path(folder, "custom_components").symlink_to(Path(obd_ble.__file__).resolve().parents[1])
     hass = HomeAssistant(folder)
     loader.async_setup(hass)
@@ -102,7 +116,7 @@ async def run(folder, probe="none"):
     hass.config.components.update({"bluetooth_adapters", "frontend", "http"})
     hass.config.skip_pip = True
     address = ":".join(["00"] * 6)
-    adapter = Adapter()
+    adapter = Adapter(model)
     if probe == "charging11":
         adapter.replies = dict(adapter.replies, **{"222001": "793056220010E10"})
     with (
@@ -124,6 +138,24 @@ async def run(folder, probe="none"):
         entry = result["result"]
         assert not config_flow.ObdBleConfigFlow.async_supports_options_flow(entry)
         await hass.async_block_till_done()
+        if model == VGATE:
+            # Replace a configured Veepeak, with no second vehicle or BLE setup.
+            old_ids = set(hass.states.async_entity_ids("sensor"))
+            with patch(
+                "custom_components.obd_ble.config_flow.bluetooth.async_discovered_service_info",
+                return_value=[],
+            ):
+                change = await hass.config_entries.flow.async_init(
+                    "obd_ble", context={"source": "reconfigure", "entry_id": entry.entry_id}
+                )
+                changed = await hass.config_entries.flow.async_configure(
+                    change["flow_id"],
+                    user_input={"address": "11:22:33:44:55:66", "adapter_model": "auto"},
+                )
+            assert changed["reason"] == "reconfigure_successful", changed
+            await hass.async_block_till_done()
+            assert entry.runtime_data.address == "11:22:33:44:55:66"
+            assert len(old_ids) == 19 and set(hass.states.async_entity_ids("sensor")) == old_ids
         descriptions = await async_get_all_descriptions(hass)
         assert set(descriptions["obd_ble"]["twingo_test"]["fields"]) == {
             "config_entry_id",
@@ -132,6 +164,7 @@ async def run(folder, probe="none"):
             "extended",
             "dashboard_soc",
             "probe",
+            "reconnect",
             "dashboard_range",
             "dashboard_odometer",
         }
@@ -159,6 +192,15 @@ async def run(folder, probe="none"):
         connect.assert_called_once()
     assert not adapter.is_connected
     assert response["status"] == "ok" and response["disconnect"] == "ok", response
+    assert response["adapter"]["gatt"]["layout"] == model
+    print(f"Simulazione {model}, {probe}")
+    if probe == "adapter":
+        assert adapter.commands == ["ATI", "ATRV"]
+        assert not response["values"] and not response["vehicle"]["attempted"]
+        assert response["vehicle"]["status"] == "not_tested"
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_stop(force=True)
+        return
     if probe != "none":
         assert response["comparison"]["soc"]["delta"] == -2
         if probe == "battery29":
@@ -203,7 +245,10 @@ if __name__ == "__main__":
     import argparse
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--probe", choices=("none", "battery29", "charging11"), default="none")
+    parser.add_argument(
+        "--probe", choices=("none", "adapter", "battery29", "charging11"), default="none"
+    )
+    parser.add_argument("--model", choices=(VEEPEAK, VGATE), default=VEEPEAK)
     args = parser.parse_args()
     with TemporaryDirectory() as folder:
-        asyncio.run(run(str(Path(folder)), args.probe))
+        asyncio.run(run(str(Path(folder)), args.probe, args.model))

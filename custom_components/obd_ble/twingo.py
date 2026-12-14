@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import math
 from dataclasses import replace
 from datetime import datetime
 from math import isfinite
 
 import voluptuous as vol
+from habluetooth import get_manager
 from homeassistant.components import bluetooth
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
@@ -16,7 +18,8 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.util import dt as dt_util
 
-from .const import CONF_PROFILE, DOMAIN
+from .const import CONF_ADAPTER, CONF_PROFILE, DOMAIN
+from .elm.adapters import AUTO
 from .elm.transport import BleSerialTransport
 from .vehicles.renault_twingo import PROBES, TWINGO
 from .vehicles.twingo_sweep import run_sweep
@@ -24,6 +27,24 @@ from .vehicles.twingo_sweep import run_sweep
 SERVICE = "twingo_test"
 COOLDOWN = 120
 BMS_MAX_AGE = 20
+
+
+def _slot_state(address: str) -> str:
+    """A read-only hint about HA's last connectable route. It is not a reservation."""
+    try:
+        manager = get_manager()
+        info = manager.async_last_service_info(address, True)
+        if info and info.source:
+            for allocation in manager.async_current_allocations(info.source) or ():
+                if allocation.slots > 0:
+                    return "free" if allocation.free > 0 else "busy"
+    except (AttributeError, RuntimeError):
+        pass
+    return "unknown"
+
+
+def _cooldown(failures: int) -> int:
+    return COOLDOWN * 2 ** min(3, max(0, failures - 1))
 
 
 def _healthy(hass: HomeAssistant, entity_id: str) -> bool:
@@ -61,9 +82,10 @@ def _compare(values: dict, data: dict) -> dict:
 def register_test(hass: HomeAssistant) -> None:
     lock = asyncio.Lock()
     ready = 0.0
+    failures = 0
 
     async def test(call: ServiceCall) -> dict:
-        nonlocal ready
+        nonlocal ready, failures
         entry = hass.config_entries.async_get_entry(call.data["config_entry_id"])
         if (
             entry is None
@@ -72,8 +94,11 @@ def register_test(hass: HomeAssistant) -> None:
             or entry.state is not ConfigEntryState.LOADED
         ):
             raise ServiceValidationError("Seleziona una Twingo configurata e attiva.")
-        if lock.locked() or hass.loop.time() < ready:
-            raise ServiceValidationError("Prova in corso o pausa di 120 secondi.")
+        if lock.locked():
+            raise ServiceValidationError("Prova già in corso.")
+        remaining = math.ceil(ready - hass.loop.time())
+        if remaining > 0:
+            raise ServiceValidationError(f"Attendi altri {remaining} secondi prima di riprovare.")
         if call.data["extended"] and call.data["probe"] != "none":
             raise ServiceValidationError(
                 "Disattiva la prova estesa per selezionare una prova mirata."
@@ -83,32 +108,78 @@ def register_test(hass: HomeAssistant) -> None:
         sensor_id = call.data["bms_sensor"]
 
         def healthy() -> bool:
-            return entry.state is ConfigEntryState.LOADED and _healthy(hass, sensor_id)
+            return (
+                entry.state is ConfigEntryState.LOADED
+                and entry.runtime_data is coordinator
+                and _healthy(hass, sensor_id)
+            )
 
         if not healthy():
             raise ServiceValidationError("Sensore JK BMS non numerico o fermo da oltre 20 s.")
-        device = bluetooth.async_ble_device_from_address(
-            hass, coordinator.address, connectable=True
-        )
-        if device is None:
-            raise ServiceValidationError("Veepeak assente o non connettibile.")
+        slot = _slot_state(coordinator.address)
+        model = entry.data.get(CONF_ADAPTER, AUTO)
+
+        def lookup():
+            return bluetooth.async_ble_device_from_address(
+                hass, coordinator.address, connectable=True
+            )
+
+        if slot == "busy" or lookup() is None:
+            coordinator.last_adapter = {
+                "status": "slot_busy" if slot == "busy" else "unavailable",
+                "slot_before": slot,
+                "attempts": 0,
+                "selected": model,
+            }
+            raise ServiceValidationError(
+                "Slot Bluetooth occupato."
+                if slot == "busy"
+                else "Adattatore BLE assente o non connettibile."
+            )
 
         async def factory():
-            return device
+            return lookup() if healthy() and _slot_state(coordinator.address) != "busy" else None
+
+        def retry():
+            state = hass.states.get(sensor_id)
+            return (
+                healthy()
+                and state is not None
+                and state.last_reported > before
+                and _slot_state(coordinator.address) == "free"
+            )
 
         before = hass.states.get(sensor_id).last_reported
         async with lock:
+            coordinator.test_active = True
+            success = False
             try:
                 report = await run_sweep(
-                    BleSerialTransport(factory),
+                    BleSerialTransport(factory, model=model),
+                    retry=retry if call.data["reconnect"] else None,
                     healthy=healthy,
                     extended=call.data["extended"],
                     probe=call.data["probe"],
                 )
+                success = (
+                    report.get("status") in ("ok", "partial")
+                    and report.get("disconnect") == "ok"
+                    and healthy()
+                    and report.get("protocol") != "unconfirmed"
+                    and all(r["status"] != "no_data" for r in report.get("reads", ()))
+                )
             finally:
-                ready = hass.loop.time() + COOLDOWN
-        report["comparison"] = _compare(
-            report["values"] | report.get("probe_values", {}), call.data
+                coordinator.test_active = False
+                failures = 0 if success else min(4, failures + 1)
+                ready = hass.loop.time() + _cooldown(failures)
+        report.setdefault("adapter", {}).update(
+            slot_before=slot, cooldown_seconds=_cooldown(failures), consecutive_failures=failures
+        )
+        coordinator.last_adapter = report["adapter"]
+        report["comparison"] = (
+            {}
+            if report.get("probe") == "adapter"
+            else _compare(report["values"] | report.get("probe_values", {}), call.data)
         )
         after = hass.states.get(sensor_id)
         report["bms"] = {
@@ -118,8 +189,26 @@ def register_test(hass: HomeAssistant) -> None:
         }
         if not report["bms"]["healthy_at_end"]:
             report["status"] = "bms_stop"
-        if entry.state is ConfigEntryState.LOADED:
+        if entry.state is ConfigEntryState.LOADED and entry.runtime_data is coordinator:
             coordinator.last_test = report
+            if report.get("stage") == "obd":
+                coordinator.last_vehicle = {
+                    k: report[k]
+                    for k in (
+                        "started",
+                        "finished",
+                        "probe",
+                        "reads",
+                        "values",
+                        "timestamps",
+                        "probe_values",
+                        "checks",
+                        "comparison",
+                        "not_attempted",
+                    )
+                    if k in report
+                }
+                coordinator.last_vehicle.update(report["vehicle"])
             prev = coordinator.data
             times = prev.timestamps | report["timestamps"]
             latest = max((times[key] for key in report["values"]), default=None)
@@ -145,7 +234,8 @@ def register_test(hass: HomeAssistant) -> None:
                 vol.Required("bms_sensor"): cv.entity_id,
                 vol.Required("stationary"): vol.All(bool, vol.In([True])),
                 vol.Optional("extended", default=False): bool,
-                vol.Optional("probe", default="none"): vol.In(tuple(PROBES)),
+                vol.Optional("probe", default="none"): vol.In((*PROBES, "adapter")),
+                vol.Optional("reconnect", default=False): bool,
                 vol.Optional("dashboard_soc"): vol.All(
                     vol.Coerce(float), vol.Range(min=0, max=100)
                 ),

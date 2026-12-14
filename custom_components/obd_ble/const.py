@@ -4,6 +4,8 @@ from __future__ import annotations
 
 DOMAIN = "obd_ble"
 
+CONF_ADAPTER = "adapter_model"
+CONF_VEHICLE_KEY = "vehicle_key"
 CONF_PROFILE = "profile"
 CONF_VIN = "vin"
 CONF_IDLE_INTERVAL = "idle_interval"

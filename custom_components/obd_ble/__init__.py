@@ -10,6 +10,7 @@ from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
 
 from .const import (
     CONF_CHARGING_INTERVAL,
@@ -52,9 +53,7 @@ async def _async_register_frontend(hass: HomeAssistant) -> None:
             )
         ]
     )
-    add_extra_js_url(
-        hass, f"{FRONTEND_URL_BASE}/{FRONTEND_CARD_FILENAME}?v={FRONTEND_VERSION}"
-    )
+    add_extra_js_url(hass, f"{FRONTEND_URL_BASE}/{FRONTEND_CARD_FILENAME}?v={FRONTEND_VERSION}")
 
 
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
@@ -65,7 +64,21 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
 async def async_setup_entry(hass: HomeAssistant, entry: ObdBleConfigEntry) -> bool:
     profile = get_profile(entry.data[CONF_PROFILE])
     coordinator = ObdBleCoordinator(hass, entry, profile)
-    if not profile.manual_only:
+    if profile.manual_only:
+        # Retire only our legacy BLE connection, retaining the device identifier.
+        registry = dr.async_get(hass)
+        identifier = (DOMAIN, coordinator.vehicle_key)
+        if hasattr(registry, "async_get_device_by_identifier"):
+            device = registry.async_get_device_by_identifier(identifier, entry.entry_id)
+        else:
+            device = registry.async_get_device(identifiers={identifier})
+            if device and device.config_entries != {entry.entry_id}:
+                device = None
+        if device:
+            old = {(dr.CONNECTION_BLUETOOTH, dr.format_mac(coordinator.vehicle_key))}
+            if old & device.connections:
+                registry.async_update_device(device.id, new_connections=device.connections - old)
+    else:
         await _async_register_frontend(hass)
         entry.async_on_unload(coordinator.start_presence_tracking())
 
@@ -76,7 +89,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ObdBleConfigEntry) -> bo
     entry.runtime_data = coordinator
     platforms = [Platform.SENSOR] if profile.manual_only else PLATFORMS
     await hass.config_entries.async_forward_entry_setups(entry, platforms)
-    entry.async_on_unload(entry.add_update_listener(_async_options_updated))
+    if not profile.manual_only:
+        entry.async_on_unload(entry.add_update_listener(_async_options_updated))
     return True
 
 
@@ -90,9 +104,7 @@ async def _async_options_updated(hass: HomeAssistant, entry: ObdBleConfigEntry) 
     requested = (
         timedelta(seconds=entry.options.get(CONF_IDLE_INTERVAL, DEFAULT_IDLE_INTERVAL_SECONDS)),
         timedelta(
-            seconds=entry.options.get(
-                CONF_CHARGING_INTERVAL, DEFAULT_CHARGING_INTERVAL_SECONDS
-            )
+            seconds=entry.options.get(CONF_CHARGING_INTERVAL, DEFAULT_CHARGING_INTERVAL_SECONDS)
         ),
     )
     if requested == coordinator.applied_options:

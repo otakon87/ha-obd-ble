@@ -25,6 +25,11 @@ twingo_test:
       default: false
       selector:
         boolean:
+    reconnect:
+      name: Consenti un secondo tentativo solo durante la connessione BLE
+      default: false
+      selector:
+        boolean:
     probe:
       name: Prova mirata (disattivare la prova estesa)
       default: "none"
@@ -33,6 +38,8 @@ twingo_test:
           options:
             - label: Nessuna
               value: "none"
+            - label: Solo adattatore BLE ed ELM327 (nessuna richiesta alle centraline)
+              value: adapter
             - label: Batteria LBC a 29 bit
               value: battery29
             - label: Ricarica AC a 11 bit

@@ -1,4 +1,4 @@
-"""Shared entity base: one HA device per car, keyed by adapter MAC."""
+"""Shared entity base: one HA device per car, stable across a Twingo adapter swap."""
 
 from __future__ import annotations
 
@@ -15,10 +15,12 @@ class ObdBleEntity(CoordinatorEntity[ObdBleCoordinator]):
     def __init__(self, coordinator: ObdBleCoordinator, key: str) -> None:
         super().__init__(coordinator)
         self._key = key
-        self._attr_unique_id = f"{coordinator.address}_{key}"
+        self._attr_unique_id = f"{coordinator.vehicle_key}_{key}"
         self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, coordinator.address)},
-            connections={(CONNECTION_BLUETOOTH, coordinator.address)},
+            identifiers={(DOMAIN, coordinator.vehicle_key)},
+            connections=set()
+            if coordinator.profile.manual_only
+            else {(CONNECTION_BLUETOOTH, coordinator.address)},
             name=coordinator.config_entry.title,
             manufacturer=coordinator.profile.manufacturer,
             model=coordinator.profile.model,

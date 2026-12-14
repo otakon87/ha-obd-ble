@@ -8,7 +8,8 @@
         "data": {
           "address": "Indirizzo Bluetooth dell'adattatore",
           "name": "Nome del veicolo",
-          "profile": "Profilo del veicolo"
+          "profile": "Profilo del veicolo",
+          "adapter_model": "Adattatore Twingo"
         }
       },
       "confirm": {
@@ -16,15 +17,28 @@
         "description": "Adattatore {name} ({address}). Per la Twingo seleziona il profilo Renault sperimentale, con avvio solo manuale.",
         "data": {
           "name": "Nome del veicolo",
-          "profile": "Profilo del veicolo"
+          "profile": "Profilo del veicolo",
+          "adapter_model": "Adattatore Twingo"
+        }
+      },
+      "reconfigure": {
+        "title": "Sostituisci adattatore Twingo",
+        "description": "Seleziona un dispositivo o inserisci il MAC BLE. Auto verifica il servizio alla prossima prova manuale. Le entità esistenti vengono conservate.",
+        "data": {
+          "address": "Indirizzo Bluetooth dell'adattatore",
+          "adapter_model": "Adattatore Twingo"
         }
       }
     },
     "error": {
-      "invalid_address": "L'indirizzo Bluetooth deve contenere sei coppie di cifre esadecimali."
+      "invalid_address": "L'indirizzo Bluetooth deve contenere sei coppie di cifre esadecimali.",
+      "test_active": "Attendi il termine della prova."
     },
     "abort": {
-      "already_configured": "Adattatore già configurato."
+      "already_configured": "Adattatore già configurato.",
+      "reconfigure_successful": "Adattatore aggiornato.",
+      "manual_only": "Disponibile solo per la Twingo.",
+      "not_connectable": "Dispositivo non connettibile."
     }
   },
   "options": {

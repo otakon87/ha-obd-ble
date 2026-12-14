@@ -1,6 +1,6 @@
 # Twingo III Electric 22 kWh · perché provare due profili Zoe
 
-**14 dicembre 2026 · Esperimento 0.3.1a3**
+**14 dicembre 2026 · Esperimento 0.3.1a4**
 
 La prima domanda è se il controller batteria (LBC) risponde a una richiesta di tensione di cella sulla coppia di indirizzi della Zoe Ph2. La seconda è se il caricatore di bordo (BCB) misura la potenza attiva di rete. Sono prove indipendenti, selezionabili una alla volta nella [guida operativa](TWINGO_TEST.md).
 
@@ -46,8 +46,12 @@ La stessa richiesta 222001 all'EVC ha un altro significato. La riproduzione cont
 
 ## Storico e verifiche ancora aperte
 
-La [schermata CanZE](https://github.com/fesch/CanZE/blob/2b750d60c1f494d9ec7144f4fdd03afa6e1f8418/app/src/main/java/lu/fisch/canze/activities/ChargingHistActivity.java#L48-L71) distingue le sessioni storiche dai contatori cumulativi. Sono candidati futuri i gruppi EVC 2233D4–2233D9 e i [contatori LBC Ph2](https://github.com/pjpetrov/zoeweb/blob/eb8bc28af89d30a285ec74c530c96730182431e7/assets/ZOE_Ph2/LBC_Fields.csv#L881-L916) 229210 e 229215 per le cariche complete e parziali, 229243 e 229247 per le energie caricate e recuperate. La 0.3.1a3 non interroga lo storico.
+La [schermata CanZE](https://github.com/fesch/CanZE/blob/2b750d60c1f494d9ec7144f4fdd03afa6e1f8418/app/src/main/java/lu/fisch/canze/activities/ChargingHistActivity.java#L48-L71) distingue le sessioni storiche dai contatori cumulativi. Sono candidati futuri i gruppi EVC 2233D4–2233D9 e i [contatori LBC Ph2](https://github.com/pjpetrov/zoeweb/blob/eb8bc28af89d30a285ec74c530c96730182431e7/assets/ZOE_Ph2/LBC_Fields.csv#L881-L916) 229210 e 229215 per le cariche complete e parziali, 229243 e 229247 per le energie caricate e recuperate. La 0.3.1a4 non interroga lo storico.
 
-Segnalazioni ancora da verificare direttamente per indisponibilità dei contenuti durante la ricerca (HTTP 403) — [ForumElettrico, bilanci](https://www.forumelettrico.it/forum/twingo-ze-tempo-di-bilanci-t45229.html), [rilevazioni sperimentali](https://www.forumelettrico.it/forum/twingo-rilevazioni-sperimentali-t19525.html) e [video](https://m.youtube.com/watch?v=d1cPKsRAFyI&pp=2AEAkAIB). Servono soprattutto versione dell'app, profilo mostrato, stato dell'auto, unità e misure contemporanee. Una schermata aiuta a interpretare il valore. La verifica del protocollo richiede una risposta CAN con identificativo.
+## Riscontro sui due PDF di ForumElettrico
+
+- [Tempo di bilanci](https://www.forumelettrico.it/forum/twingo-ze-tempo-di-bilanci-t45229.html), PDF di 5 pagine, pp. 1 e 4. Il primo intervento consiglia Zoe40/Zoe50 per il riepilogo, la risposta del 22 febbraio 2026 cita R90/110 per molte informazioni e il profilo più recente per le statistiche. Le immagini mostrano energia utilizzata, recupero, ricariche complete e parziali. La dicitura “Total battery usage” differisce dal nome del campo 229243 nel database. Prima di attribuirgli un significato occorre confrontare gli incrementi durante una carica e durante un viaggio. Il titolo si riferisce ai bilanci di utilizzo, non documenta la durata del bilanciamento delle celle.
+- [Rilevazioni sperimentali](https://www.forumelettrico.it/forum/twingo-rilevazioni-sperimentali-t19525.html), PDF di 11 pagine, prima delle tre pagine web. A pp. 2–4 si cita R90/110 e si vede una ricarica con 1972 W di rete, 359,5 V e 4,0 A lato batteria. Il prodotto dà circa 1,44 kW, coerente con gli 1,4 kW visualizzati. Il campo SOC reale è vuoto e le temperature di modulo non sono disponibili nella schermata. A pp. 8–9 il quadro al 100% corrisponde a un SOC utilizzabile del 98,5% e a 0,3 kWh ancora mancanti. A inizio prova i valori sono 52% e 51,9%. Questi dati di un'altra vettura motivano il confronto fra fonti distinte senza correzioni automatiche. Non dimostrano un offset costante, né un indirizzo CAN.
+- Il [video segnalato](https://m.youtube.com/watch?v=d1cPKsRAFyI&pp=2AEAkAIB) rimane fuori dalle evidenze perché non disponibile per l'analisi. Per gli adattatori vedere [fonti BLE e procedura](TWINGO_ADATTATORI.md).
 
 I dati tecnici sono stati interpretati singolarmente. Le fonti CanZE e ZoeWeb sono GPL, l'implementazione Python è originale MIT. Nessun database, log privato o immagine di terzi è incluso.

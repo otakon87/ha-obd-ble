@@ -127,6 +127,8 @@ class ObdValueSensor(ObdBleEntity, RestoreSensor):
             stored.native_value, (int, float)
         ):
             if self.coordinator.profile.manual_only:
+                if self._key == "adapter_voltage":
+                    return  # Do not carry voltage from a replaced adapter.
                 state = await self.async_get_last_state()
                 if not state or not (stamp := state.attributes.get("sampled_at")):
                     return

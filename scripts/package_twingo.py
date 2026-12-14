@@ -18,6 +18,7 @@ def build(dest: Path) -> None:
         Path("LICENSE"),
         Path("docs/TWINGO_TEST.md"),
         Path("docs/TWINGO_FONTI.md"),
+        Path("docs/TWINGO_ADATTATORI.md"),
     ]
     with ZipFile(target, "x", ZIP_DEFLATED) as archive:
         for path in sorted(files):

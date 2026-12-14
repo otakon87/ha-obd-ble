@@ -8,7 +8,8 @@
         "data": {
           "address": "Adapter Bluetooth address",
           "name": "Vehicle name",
-          "profile": "Vehicle profile"
+          "profile": "Vehicle profile",
+          "adapter_model": "Twingo adapter"
         }
       },
       "confirm": {
@@ -16,15 +17,28 @@
         "description": "Configure the OBD adapter {name} ({address}).",
         "data": {
           "name": "Vehicle name",
-          "profile": "Vehicle profile"
+          "profile": "Vehicle profile",
+          "adapter_model": "Twingo adapter"
+        }
+      },
+      "reconfigure": {
+        "title": "Replace Twingo adapter",
+        "description": "Select a device or type its BLE MAC. Auto checks GATT on the next manual test. Existing entities are retained.",
+        "data": {
+          "address": "Adapter Bluetooth address",
+          "adapter_model": "Twingo adapter"
         }
       }
     },
     "error": {
-      "invalid_address": "Not a valid Bluetooth MAC address (expected AA:BB:CC:DD:EE:FF)."
+      "invalid_address": "Not a valid Bluetooth MAC address (expected AA:BB:CC:DD:EE:FF).",
+      "test_active": "Wait for the test to finish."
     },
     "abort": {
-      "already_configured": "This adapter is already configured."
+      "already_configured": "This adapter is already configured.",
+      "reconfigure_successful": "Adapter updated.",
+      "manual_only": "Available only for Twingo.",
+      "not_connectable": "Device is not connectable."
     }
   },
   "options": {
