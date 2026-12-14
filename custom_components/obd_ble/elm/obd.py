@@ -2,7 +2,7 @@
 
 Frame lines arrive as ``<3 hex CAN id><hex data>`` (ATH1 + ATS0). A request
 to a module at ``tx_header`` (e.g. 0x7E4, the Bolt BECM) is answered from
-``tx_header + 8`` (0x7EC). Multi-frame responses are ISO 15765-2 segmented;
+``tx_header + 8`` (0x7EC) by default; callers may specify an explicit response header. Multi-frame responses are ISO 15765-2 segmented;
 the ELM auto-sends flow control, we reassemble the printed frames.
 """
 
@@ -137,15 +137,15 @@ class ObdSession:
 
     def __init__(self, elm: Elm327) -> None:
         self._elm = elm
-        self._current_header: int | None = None
+        self._current_header: tuple[int, int] | None = None
         self._cra_supported = True
 
     @property
     def elm(self) -> Elm327:
         return self._elm
 
-    async def _apply_header(self, tx_header: int) -> None:
-        if tx_header == self._current_header:
+    async def _apply_header(self, tx_header: int, rx_header: int) -> None:
+        if (tx_header, rx_header) == self._current_header:
             return
         await self._elm.command(f"ATSH{tx_header:03X}", check_errors=False)
         if self._cra_supported:
@@ -153,11 +153,11 @@ class ObdSession:
                 # Filter received frames to this module's response id; some
                 # clones lack ATCRA, in which case reassembly's rx_id filter
                 # still protects us.
-                await self._elm.command(f"ATCRA{tx_header + 8:03X}")
+                await self._elm.command(f"ATCRA{rx_header:03X}")
             except ElmCommandError:
                 _LOGGER.debug("Adapter does not support ATCRA; relying on rx_id filter")
                 self._cra_supported = False
-        self._current_header = tx_header
+        self._current_header = (tx_header, rx_header)
 
     def reset_header_cache(self) -> None:
         """Call after re-initializing the adapter."""
@@ -170,11 +170,15 @@ class ObdSession:
         *,
         pid_bytes: int = 2,
         tx_header: int = 0x7E4,
+        rx_header: int | None = None,
         timeout: float = COMMAND_TIMEOUT,
         _retried: bool = False,
     ) -> bytes:
         """Request mode/pid from the module at tx_header; return payload bytes."""
-        await self._apply_header(tx_header)
+        rx_header = tx_header + 8 if rx_header is None else rx_header
+        if not (0 <= tx_header <= 0x7FF and 0 <= rx_header <= 0x7FF):
+            raise ValueError("Only 11-bit CAN headers are supported")
+        await self._apply_header(tx_header, rx_header)
         request = f"{mode:02X}{pid:0{pid_bytes * 2}X}"
         lines = await self._elm.command(request, timeout=timeout)
 
@@ -182,7 +186,7 @@ class ObdSession:
         if not frames:
             raise ObdDecodeError(f"no CAN frames in response to {request!r}: {lines!r}")
 
-        messages = assemble_isotp_messages(frames, rx_id=tx_header + 8)
+        messages = assemble_isotp_messages(frames, rx_id=rx_header)
         try:
             return extract_payload(messages, mode, pid, pid_bytes)
         except NegativeResponseError as err:
@@ -193,6 +197,7 @@ class ObdSession:
                     pid,
                     pid_bytes=pid_bytes,
                     tx_header=tx_header,
+                    rx_header=rx_header,
                     timeout=timeout,
                     _retried=True,
                 )
