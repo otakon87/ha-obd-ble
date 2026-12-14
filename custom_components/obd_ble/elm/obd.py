@@ -2,7 +2,8 @@
 
 Frame lines arrive as ``<3 hex CAN id><hex data>`` (ATH1 + ATS0). A request
 to a module at ``tx_header`` (e.g. 0x7E4, the Bolt BECM) is answered from
-``tx_header + 8`` (0x7EC) by default; callers may specify an explicit response header. Multi-frame responses are ISO 15765-2 segmented;
+``tx_header + 8`` (0x7EC) by default; callers may specify an explicit response header.
+Multi-frame responses are ISO 15765-2 segmented;
 the ELM auto-sends flow control, we reassemble the printed frames.
 """
 
@@ -12,7 +13,14 @@ import asyncio
 import logging
 import re
 
-from .elm327 import COMMAND_TIMEOUT, Elm327, ElmCommandError, ElmError, NoDataError
+from .elm327 import (
+    COMMAND_TIMEOUT,
+    Elm327,
+    ElmCommandError,
+    ElmError,
+    ElmProtocolError,
+    NoDataError,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -54,7 +62,10 @@ def parse_frame_line(line: str) -> tuple[int, bytes] | None:
     # 3 hex chars of 11-bit id + at least one data byte, even hex length after id.
     if len(compact) < 5 or not _HEX_LINE_RE.match(compact) or (len(compact) - 3) % 2 != 0:
         return None
-    return int(compact[:3], 16), bytes.fromhex(compact[3:])
+    can_id = int(compact[:3], 16)
+    if can_id > 0x7FF or len(compact) > 19:
+        return None
+    return can_id, bytes.fromhex(compact[3:])
 
 
 def assemble_isotp_messages(frames: list[tuple[int, bytes]], rx_id: int | None) -> list[bytes]:
@@ -83,10 +94,16 @@ def assemble_isotp_messages(frames: list[tuple[int, bytes]], rx_id: int | None) 
                 messages.append(bytes(data[1 : 1 + length]))
             assembly = None
         elif frame_type == 1:  # first frame of a segmented message
+            if len(data) != 8:
+                assembly = None
+                continue
             expected_len = ((data[0] & 0x0F) << 8) | data[1]
-            assembly = bytearray(data[2:])
+            assembly = bytearray(data[2:]) if expected_len > 7 else None
             next_seq = 1
         elif frame_type == 2 and assembly is not None:  # consecutive frame
+            if len(data) < min(8, expected_len - len(assembly) + 1):
+                assembly = None
+                continue
             if (data[0] & 0x0F) != (next_seq & 0x0F):
                 _LOGGER.debug("ISO-TP sequence break from %03X, dropping message", can_id)
                 assembly = None
@@ -113,7 +130,7 @@ def extract_payload(messages: list[bytes], mode: int, pid: int, pid_bytes: int) 
     negative: NegativeResponseError | None = None
 
     for message in messages:
-        if len(message) >= 3 and message[0] == 0x7F:
+        if len(message) >= 3 and message[0] == 0x7F and message[1] == mode:
             candidate = NegativeResponseError(message[1], message[2])
             if negative is None or negative.nrc == RESPONSE_PENDING_NRC:
                 negative = candidate
@@ -135,7 +152,8 @@ def extract_payload(messages: list[bytes], mode: int, pid: int, pid_bytes: int) 
 class ObdSession:
     """Stateful query helper that tracks the active ECU header."""
 
-    def __init__(self, elm: Elm327) -> None:
+    def __init__(self, elm: Elm327, *, strict: bool = False) -> None:
+        self._strict = strict
         self._elm = elm
         self._current_header: tuple[int, int] | None = None
         self._cra_supported = True
@@ -147,14 +165,19 @@ class ObdSession:
     async def _apply_header(self, tx_header: int, rx_header: int) -> None:
         if (tx_header, rx_header) == self._current_header:
             return
-        await self._elm.command(f"ATSH{tx_header:03X}", check_errors=False)
+        self._current_header = None
+        if await self._elm.command(f"ATSH{tx_header:03X}") != ["OK"]:
+            raise ElmProtocolError("ATSH not acknowledged")
         if self._cra_supported:
             try:
                 # Filter received frames to this module's response id; some
                 # clones lack ATCRA, in which case reassembly's rx_id filter
                 # still protects us.
-                await self._elm.command(f"ATCRA{rx_header:03X}")
+                if await self._elm.command(f"ATCRA{rx_header:03X}") != ["OK"]:
+                    raise ElmProtocolError("ATCRA not acknowledged")
             except ElmCommandError:
+                if self._strict:
+                    raise
                 _LOGGER.debug("Adapter does not support ATCRA; relying on rx_id filter")
                 self._cra_supported = False
         self._current_header = (tx_header, rx_header)
@@ -190,7 +213,7 @@ class ObdSession:
         try:
             return extract_payload(messages, mode, pid, pid_bytes)
         except NegativeResponseError as err:
-            if err.nrc == RESPONSE_PENDING_NRC and not _retried:
+            if err.nrc == RESPONSE_PENDING_NRC and not _retried and not self._strict:
                 await asyncio.sleep(0.3)
                 return await self.query(
                     mode,

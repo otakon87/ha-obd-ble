@@ -120,9 +120,7 @@ class TestObdSession:
         assert await session.query(0x22, 0x8334, tx_header=0x7E4) == b"\xd5"
 
     async def test_query_retries_after_response_pending(self, elm_factory):
-        elm, transport = elm_factory(
-            {"228334": ["7EC037F2278\r\r>", "7EC04628334D5\r\r>"]}
-        )
+        elm, transport = elm_factory({"228334": ["7EC037F2278\r\r>", "7EC04628334D5\r\r>"]})
         session = ObdSession(elm)
         assert await session.query(0x22, 0x8334, tx_header=0x7E4) == b"\xd5"
         assert transport.writes.count("228334") == 2
@@ -141,3 +139,43 @@ class TestObdSession:
         elm, _ = elm_factory({"0902": "NO DATA\r\r>"})
         session = ObdSession(elm)
         assert await session.read_vin() is None
+
+
+async def test_explicit_header_cache_and_retry(elm_factory):
+    elm, transport = elm_factory(
+        {
+            "220207": [
+                "763037F2278\r>",
+                "74B06620207000005\r76306620207000009\r>",
+                "76406620207000003\r>",
+            ]
+        }
+    )
+    session = ObdSession(elm)
+    assert await session.query(0x22, 0x0207, tx_header=0x743, rx_header=0x763) == bytes([0, 0, 9])
+    assert await session.query(0x22, 0x0207, tx_header=0x743, rx_header=0x764) == bytes([0, 0, 3])
+    assert transport.writes == [
+        "ATSH743",
+        "ATCRA763",
+        "220207",
+        "220207",
+        "ATSH743",
+        "ATCRA764",
+        "220207",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("tx", "rx"), [(0x800, 0), (0x700, 0x800), (0x7FF, None), (-1, 0), (0, -1)]
+)
+async def test_bad_header_no_writes(elm_factory, tx, rx):
+    elm, transport = elm_factory({})
+    with pytest.raises(ValueError):
+        await ObdSession(elm).query(0x22, 1, tx_header=tx, rx_header=rx)
+    assert not transport.writes
+
+
+async def test_generic_filter_fallback(elm_factory):
+    elm, _ = elm_factory({"ATCRA763": "?\r>", "220207": "74B06620207000005\r76306620207000001>"})
+    result = await ObdSession(elm).query(0x22, 0x0207, tx_header=0x743, rx_header=0x763)
+    assert result == bytes([0, 0, 1])

@@ -58,8 +58,11 @@ class PidDefinition:
     enabled_default: bool = True
     precision: int | None = 1
     verified: bool = True  # False = community-sourced, pending bench check
+    rx_header: int | None = None
 
     def __post_init__(self) -> None:
+        if self.rx_header is not None and not 0 <= self.rx_header <= 0x7FF:
+            raise ValueError(f"{self.key}: invalid 11-bit response id")
         if not self.key.isidentifier():
             raise ValueError(f"key must be identifier-like: {self.key!r}")
         if not 0 < self.mode <= 0x3F:
@@ -104,6 +107,7 @@ class VehicleProfile:
     )
     # PID keys the charging detector reads; always polled.
     charging_inputs: tuple[str, ...] = ()
+    manual_only: bool = False
 
     def __post_init__(self) -> None:
         keys = [p.key for p in self.pids] + [d.key for d in self.derived]

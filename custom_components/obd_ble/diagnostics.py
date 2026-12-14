@@ -24,6 +24,14 @@ async def async_get_config_entry_diagnostics(
 ) -> dict[str, Any]:
     coordinator = entry.runtime_data
     data = coordinator.data
+    if coordinator.profile.manual_only:
+        return {
+            "profile": coordinator.profile.key,
+            "verified": False,
+            "last_test": coordinator.last_test,
+            "last_valid": data.values,
+            "timestamps": data.timestamps,
+        }
     return {
         "entry": {
             "data": async_redact_data(dict(entry.data), REDACT),

@@ -14,7 +14,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
-from bleak import BleakClient
+import bleak
 from bleak.backends.characteristic import BleakGATTCharacteristic
 from bleak.backends.device import BLEDevice
 from bleak_retry_connector import establish_connection
@@ -70,7 +70,7 @@ class BleSerialTransport:
     def __init__(self, device_factory: DeviceFactory, name: str = "OBD BLE adapter") -> None:
         self._device_factory = device_factory
         self._name = name
-        self._client: BleakClient | None = None
+        self._client: bleak.BleakClient | None = None
         self._rx_char: BleakGATTCharacteristic | None = None
         self._tx_char: BleakGATTCharacteristic | None = None
         self._buffer = bytearray()
@@ -81,7 +81,15 @@ class BleSerialTransport:
     def is_connected(self) -> bool:
         return self._client is not None and self._client.is_connected
 
-    async def connect(self) -> None:
+    @property
+    def characteristics(self) -> dict[str, str]:
+        return {
+            key: char.uuid
+            for key, char in (("notify", self._rx_char), ("write", self._tx_char))
+            if char is not None
+        }
+
+    async def connect(self, *, single_fff0: bool = False) -> None:
         device = await self._device_factory()
         if device is None:
             raise BleTransportError("BLE device not found / not in range")
@@ -90,29 +98,29 @@ class BleSerialTransport:
         self._buffer.clear()
         self._data_event = asyncio.Event()
 
-        client = await establish_connection(
-            BleakClient,
-            device,
-            self._name,
-            disconnected_callback=self._on_disconnect,
-        )
-        self._client = client
+        if single_fff0:
+            # One attempt, including transient errors. Retain the client during
+            # connect so that the sweep can clean up on cancellation.
+            client = bleak.BleakClient(device, disconnected_callback=self._on_disconnect)
+            self._client = client
+            await client.connect()
+        else:
+            client = await establish_connection(
+                bleak.BleakClient, device, self._name, disconnected_callback=self._on_disconnect
+            )
+            self._client = client
 
         try:
-            self._rx_char, self._tx_char = self._resolve_characteristics(client)
-        except BleTransportError:
-            await self.disconnect()
+            self._rx_char, self._tx_char = self._resolve_characteristics(
+                client, KNOWN_PROFILES[0].service_uuid if single_fff0 else None
+            )
+            await client.start_notify(self._rx_char, self._on_notify)
+        except Exception:
+            if not single_fff0:
+                await self.disconnect()
             raise
 
-        await client.start_notify(self._rx_char, self._on_notify)
-        _LOGGER.debug(
-            "Connected to %s: rx=%s tx=%s",
-            device.address,
-            self._rx_char.uuid,
-            self._tx_char.uuid,
-        )
-
-    def _on_disconnect(self, _client: BleakClient) -> None:
+    def _on_disconnect(self, _client: bleak.BleakClient) -> None:
         self._disconnected = True
         self._data_event.set()
 
@@ -122,7 +130,8 @@ class BleSerialTransport:
 
     @staticmethod
     def _resolve_characteristics(
-        client: BleakClient,
+        client: bleak.BleakClient,
+        required_service: str | None = None,
     ) -> tuple[BleakGATTCharacteristic, BleakGATTCharacteristic]:
         """Pick (rx, tx) characteristics by GATT properties.
 
@@ -135,6 +144,8 @@ class BleSerialTransport:
         ordered = sorted(services, key=lambda s: s.uuid.lower() not in known)
 
         for service in ordered:
+            if required_service and service.uuid.lower() != required_service:
+                continue
             rx = next(
                 (c for c in service.characteristics if NOTIFY_PROPERTIES & set(c.properties)),
                 None,
@@ -203,7 +214,7 @@ class BleSerialTransport:
     def clear_buffer(self) -> None:
         self._buffer.clear()
 
-    async def disconnect(self) -> None:
+    async def disconnect(self, *, strict: bool = False) -> None:
         client = self._client
         self._client = None
         self._rx_char = None
@@ -212,5 +223,9 @@ class BleSerialTransport:
             return
         try:
             await client.disconnect()
+            if strict and client.is_connected:
+                raise BleTransportError("disconnect not confirmed")
         except Exception as err:
+            if strict:
+                raise
             _LOGGER.debug("Error during disconnect: %s", err)

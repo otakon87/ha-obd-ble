@@ -84,7 +84,7 @@ class Elm327:
         text = raw.decode("ascii", errors="replace")
         self.transcript.append((cmd, text))
 
-        lines = [line.strip() for line in text.replace("\r", "\n").split("\n")]
+        lines = [line.strip() for line in text.removesuffix(">").replace("\r", "\n").split("\n")]
         lines = [line for line in lines if line and line != ">"]
 
         # Until ATE0 takes effect the adapter echoes the command back.
@@ -117,7 +117,7 @@ class Elm327:
 
         for cmd in INIT_COMMANDS:
             lines = await self.command(cmd, check_errors=False)
-            if not any("OK" in line.upper() for line in lines):
+            if lines != ["OK"]:
                 # Settings commands answer OK; anything else is a config failure
                 # worth surfacing now rather than as garbled frames later.
                 raise ElmProtocolError(f"init {cmd!r} -> {' | '.join(lines)!r}")

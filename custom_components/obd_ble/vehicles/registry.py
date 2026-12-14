@@ -5,6 +5,7 @@ from __future__ import annotations
 from .base import VehicleProfile
 from .chevy_bolt import CHEVY_BOLT_2017_2018, CHEVY_BOLT_2019_PLUS
 from .kia_ev6 import KIA_EV6
+from .renault_twingo import TWINGO
 
 PROFILES: dict[str, VehicleProfile] = {
     profile.key: profile
@@ -12,6 +13,7 @@ PROFILES: dict[str, VehicleProfile] = {
         CHEVY_BOLT_2017_2018,
         CHEVY_BOLT_2019_PLUS,
         KIA_EV6,
+        TWINGO,
     )
 }
 

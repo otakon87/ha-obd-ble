@@ -63,25 +63,41 @@ async def async_setup_entry(
         )
         entities.append(ObdValueSensor(coordinator, description))
 
-    entities.append(
-        ObdAdapterVoltageSensor(
-            coordinator,
-            SensorEntityDescription(
-                key="adapter_voltage",
-                name="12V battery voltage",
-                native_unit_of_measurement="V",
-                device_class=SensorDeviceClass.VOLTAGE,
-                state_class=SensorStateClass.MEASUREMENT,
-                suggested_display_precision=1,
-            ),
+    if coordinator.profile.manual_only:
+        entities.append(
+            ObdValueSensor(
+                coordinator,
+                SensorEntityDescription(
+                    key="adapter_voltage",
+                    name="Ultima tensione adattatore",
+                    native_unit_of_measurement="V",
+                    device_class=SensorDeviceClass.VOLTAGE,
+                    suggested_display_precision=1,
+                ),
+            )
         )
-    )
+    else:
+        entities.append(
+            ObdAdapterVoltageSensor(
+                coordinator,
+                SensorEntityDescription(
+                    key="adapter_voltage",
+                    name="12V battery voltage",
+                    native_unit_of_measurement="V",
+                    device_class=SensorDeviceClass.VOLTAGE,
+                    state_class=SensorStateClass.MEASUREMENT,
+                    suggested_display_precision=1,
+                ),
+            )
+        )
     entities.append(
         ObdLastPollSensor(
             coordinator,
             SensorEntityDescription(
                 key="last_poll",
-                name="Last successful poll",
+                name="Ultima lettura valida"
+                if coordinator.profile.manual_only
+                else "Last successful poll",
                 device_class=SensorDeviceClass.TIMESTAMP,
                 entity_category=EntityCategory.DIAGNOSTIC,
             ),
@@ -100,6 +116,7 @@ class ObdValueSensor(ObdBleEntity, RestoreSensor):
         super().__init__(coordinator, description.key)
         self.entity_description = description
         self._restored_value: float | None = None
+        self._restored_time: str | None = None
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
@@ -108,11 +125,30 @@ class ObdValueSensor(ObdBleEntity, RestoreSensor):
         if (stored := await self.async_get_last_sensor_data()) is not None and isinstance(
             stored.native_value, (int, float)
         ):
+            if self.coordinator.profile.manual_only:
+                state = await self.async_get_last_state()
+                if not state or not (stamp := state.attributes.get("sampled_at")):
+                    return
+                self._restored_time = stamp
             self._restored_value = float(stored.native_value)
+
+    @property
+    def extra_state_attributes(self) -> dict | None:
+        if not self.coordinator.profile.manual_only:
+            return None
+        stamp = self.coordinator.data.timestamps.get(self._key, self._restored_time)
+        test = self.coordinator.last_test or {}
+        return {
+            "verified": False,
+            "sampled_at": stamp,
+            "in_last_test": self._key in test.get("timestamps", {}),
+        }
 
     @property
     def native_value(self) -> float | None:
         data = self.coordinator.data
+        if data and self._key == "adapter_voltage" and data.adapter_voltage is not None:
+            return data.adapter_voltage
         if data is not None and (value := data.values.get(self._key)) is not None:
             return value
         return self._restored_value

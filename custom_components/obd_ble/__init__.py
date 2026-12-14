@@ -23,6 +23,7 @@ from .const import (
     FRONTEND_VERSION,
 )
 from .coordinator import ObdBleCoordinator
+from .twingo import register_test
 from .vehicles.registry import get_profile
 
 PLATFORMS: list[Platform] = [Platform.BINARY_SENSOR, Platform.SENSOR]
@@ -56,18 +57,25 @@ async def _async_register_frontend(hass: HomeAssistant) -> None:
     )
 
 
+async def async_setup(hass: HomeAssistant, config: dict) -> bool:
+    register_test(hass)
+    return True
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ObdBleConfigEntry) -> bool:
-    await _async_register_frontend(hass)
     profile = get_profile(entry.data[CONF_PROFILE])
     coordinator = ObdBleCoordinator(hass, entry, profile)
-    entry.async_on_unload(coordinator.start_presence_tracking())
+    if not profile.manual_only:
+        await _async_register_frontend(hass)
+        entry.async_on_unload(coordinator.start_presence_tracking())
 
     # First refresh returns quickly with an empty snapshot when the car is
     # away — setup must not depend on the vehicle being home.
     await coordinator.async_config_entry_first_refresh()
 
     entry.runtime_data = coordinator
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    platforms = [Platform.SENSOR] if profile.manual_only else PLATFORMS
+    await hass.config_entries.async_forward_entry_setups(entry, platforms)
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
     return True
 
@@ -93,4 +101,5 @@ async def _async_options_updated(hass: HomeAssistant, entry: ObdBleConfigEntry) 
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ObdBleConfigEntry) -> bool:
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    platforms = [Platform.SENSOR] if entry.runtime_data.profile.manual_only else PLATFORMS
+    return await hass.config_entries.async_unload_platforms(entry, platforms)

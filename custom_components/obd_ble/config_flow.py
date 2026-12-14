@@ -181,6 +181,12 @@ class ObdBleConfigFlow(ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
+    @classmethod
+    @callback
+    def async_supports_options_flow(cls, config_entry: ConfigEntry) -> bool:
+        profile = PROFILES.get(config_entry.data.get(CONF_PROFILE))
+        return not (profile and profile.manual_only)
+
     @staticmethod
     @callback
     def async_get_options_flow(config_entry: ConfigEntry) -> ObdBleOptionsFlow:

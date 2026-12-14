@@ -52,6 +52,7 @@ class VehicleData:
     """Coordinator snapshot; values persist across away/asleep cycles."""
 
     values: dict[str, float | None] = field(default_factory=dict)
+    timestamps: dict[str, str] = field(default_factory=dict)
     adapter_voltage: float | None = None
     present: bool = False
     car_awake: bool = False
@@ -79,7 +80,7 @@ class ObdBleCoordinator(DataUpdateCoordinator[VehicleData]):
             _LOGGER,
             config_entry=entry,
             name=f"{DOMAIN}_{self.address}",
-            update_interval=self._idle_interval,
+            update_interval=None if profile.manual_only else self._idle_interval,
         )
         # Snapshot of the options this instance was built from, so the entry
         # update listener can tell an options change (reload) apart from a
@@ -89,6 +90,7 @@ class ObdBleCoordinator(DataUpdateCoordinator[VehicleData]):
             self._charging_interval,
         )
         self._vin: str | None = entry.data.get(CONF_VIN)
+        self.last_test: dict | None = None
         self.last_transcript: list[tuple[str, str]] = []
         self._was_present = False
 
@@ -158,6 +160,9 @@ class ObdBleCoordinator(DataUpdateCoordinator[VehicleData]):
 
     async def _async_update_data(self) -> VehicleData:
         prev = self.data or VehicleData(vin=self._vin)
+
+        if self.profile.manual_only:
+            return prev
 
         if not bluetooth.async_address_present(self.hass, self.address, connectable=True):
             self.update_interval = self._idle_interval
@@ -235,10 +240,10 @@ class ObdBleCoordinator(DataUpdateCoordinator[VehicleData]):
         duration of this group so the transfer happens once per frame rather
         than once per sensor.
         """
-        payloads: dict[tuple[int, int, int], bytes] = {}
-        failures: dict[tuple[int, int, int], ElmError] = {}
+        payloads: dict[tuple[int, int | None, int, int, int], bytes] = {}
+        failures: dict[tuple[int, int | None, int, int, int], ElmError] = {}
         for index, pid in enumerate(pids):
-            request = (pid.tx_header, pid.mode, pid.pid)
+            request = (pid.tx_header, pid.rx_header, pid.mode, pid.pid, pid.pid_bytes)
             try:
                 if (payload := payloads.get(request)) is None:
                     # A request that already failed this cycle stays failed;
@@ -247,7 +252,8 @@ class ObdBleCoordinator(DataUpdateCoordinator[VehicleData]):
                         raise previous
                     try:
                         payload = await session.query(
-                            pid.mode, pid.pid, pid_bytes=pid.pid_bytes, tx_header=pid.tx_header
+                            pid.mode, pid.pid, pid_bytes=pid.pid_bytes, tx_header=pid.tx_header,
+                            rx_header=pid.rx_header,
                         )
                     except (NoDataError, NegativeResponseError) as err:
                         failures[request] = err

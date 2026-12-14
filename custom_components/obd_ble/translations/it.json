@@ -1,0 +1,41 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "title": "Aggiungi veicolo",
+        "description": "Seleziona l'adattatore OBD o inserisci il suo indirizzo Bluetooth. Per la Twingo scegli il profilo Renault sperimentale, con avvio solo manuale. I profili Chevrolet e Kia effettuano letture automatiche.",
+        "data": {
+          "address": "Indirizzo Bluetooth dell'adattatore",
+          "name": "Nome del veicolo",
+          "profile": "Profilo del veicolo"
+        }
+      },
+      "confirm": {
+        "title": "Configura {name}",
+        "description": "Adattatore {name} ({address}). Per la Twingo seleziona il profilo Renault sperimentale, con avvio solo manuale.",
+        "data": {
+          "name": "Nome del veicolo",
+          "profile": "Profilo del veicolo"
+        }
+      }
+    },
+    "error": {
+      "invalid_address": "L'indirizzo Bluetooth deve contenere sei coppie di cifre esadecimali."
+    },
+    "abort": {
+      "already_configured": "Adattatore già configurato."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Intervalli di lettura",
+        "data": {
+          "idle_interval": "Intervallo a riposo (secondi)",
+          "charging_interval": "Intervallo in carica (secondi)"
+        }
+      }
+    }
+  }
+}

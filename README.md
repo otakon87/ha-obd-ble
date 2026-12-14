@@ -1,5 +1,10 @@
 # OBD BLE Vehicle Monitor for Home Assistant
 
+> **Fork sperimentale · Renault Twingo III Electric 22 kWh**
+> Per questo profilo seguire la [guida in italiano](docs/TWINGO_TEST.md).
+> Installazione locale e letture solo con l’azione manuale `obd_ble.twingo_test`.
+> Le istruzioni generiche su HACS, VIN, polling e banco di prova valgono per gli altri profili.
+
 Poll a car over a Bluetooth LE OBD-II adapter and expose battery state,
 temperatures, charging rates, and odometer as Home Assistant entities. Built
 for the **Chevrolet Bolt EV/EUV** with a **Veepeak OBDCheck BLE+** adapter;

@@ -1,0 +1,27 @@
+twingo_test:
+  name: Prova Twingo Electric
+  description: Una lettura con auto ferma e quadro acceso. Interrompe se il sensore JK BMS non si aggiorna per 20 secondi.
+  fields:
+    config_entry_id:
+      name: Integrazione Twingo
+      required: true
+      selector:
+        config_entry:
+          integration: obd_ble
+    bms_sensor:
+      name: Sensore numerico JK BMS aggiornato frequentemente
+      required: true
+      selector:
+        entity:
+          domain: sensor
+    stationary:
+      name: Confermo auto ferma in P, freno di stazionamento inserito e quadro acceso
+      required: true
+      default: false
+      selector:
+        boolean:
+    extended:
+      name: Includi anche le ipotesi Zoe su EVC e LBC
+      default: false
+      selector:
+        boolean:

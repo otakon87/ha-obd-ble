@@ -65,6 +65,9 @@ async def cmd_scan(_args: argparse.Namespace) -> int:
 
 async def cmd_sweep(args: argparse.Namespace) -> int:
     profile = get_profile(args.profile)
+    if profile.manual_only:
+        print("Usare l'azione Home Assistant obd_ble.twingo_test con controllo JK BMS.")
+        return 2
     transport = make_transport(args.address)
     elm = Elm327(transport)
     session = ObdSession(elm)
@@ -89,7 +92,8 @@ async def cmd_sweep(args: argparse.Namespace) -> int:
             entry: dict = {"kind": "pid", "key": pid.key, "request": label}
             try:
                 payload = await session.query(
-                    pid.mode, pid.pid, pid_bytes=pid.pid_bytes, tx_header=pid.tx_header
+                    pid.mode, pid.pid, pid_bytes=pid.pid_bytes, tx_header=pid.tx_header,
+                    rx_header=pid.rx_header,
                 )
                 entry["payload"] = payload.hex()
                 try:

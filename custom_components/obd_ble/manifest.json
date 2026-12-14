@@ -9,11 +9,11 @@
   "codeowners": ["@Jmann235"],
   "config_flow": true,
   "dependencies": ["bluetooth_adapters", "frontend", "http"],
-  "documentation": "https://github.com/Jmann235/ha-obd-ble",
+  "documentation": "https://github.com/otakon87/ha-obd-ble/blob/feature/renault-twingo-electric/docs/TWINGO_TEST.md",
   "integration_type": "device",
   "iot_class": "local_polling",
-  "issue_tracker": "https://github.com/Jmann235/ha-obd-ble/issues",
+  "issue_tracker": "https://github.com/otakon87/ha-obd-ble/issues",
   "loggers": ["custom_components.obd_ble"],
   "requirements": ["bleak-retry-connector>=3.4.0"],
-  "version": "0.3.0"
+  "version": "0.3.1a1"
 }
