@@ -13,13 +13,14 @@ from ..elm.adapters import VEEPEAK
 from ..elm.elm327 import Elm327, ElmError, NoDataError
 from ..elm.obd import NegativeResponseError, ObdDecodeError, ObdSession, parse_frame_line
 from ..elm.transport import BleSerialTransport, BleTransportError, GuardStopped
-from .renault_twingo import BCB, EVC, LBC, LBC29, PROBES, plan
+from .renault_twingo import BCB, CELL_KEYS, EVC, LBC, LBC29, PROBES, SPREAD, plan
 
 SESSION_SECONDS = 40
 CLOSE_SECONDS = 4
 COMMAND_SECONDS = 3
 GAP_SECONDS = 0.25
 GUARD_SECONDS = 1.0
+FOLLOW_UPS = frozenset((*range(0x9022, 0x9027), *range(0x9132, 0x9135)))
 
 # Physical addressing only. Review this allowlist independently of the decoders.
 READS = {
@@ -28,6 +29,14 @@ READS = {
     (0x75A, 0x77E): {"2270D7", "22703C", "22700C"},
     (0x18DADBF1, 0x18DAF1DB): {
         "229021",
+        "229022",
+        "229023",
+        "229024",
+        "229025",
+        "229026",
+        "229132",
+        "229133",
+        "229134",
         "229002",
         "229003",
         "229005",
@@ -105,6 +114,7 @@ async def _read(
     silent = 0
     for header in dict.fromkeys(p.tx_header for p in signals):
         responded = False
+        accepted: set[int] = set()
         groups = {}
         for pid in signals:
             if pid.tx_header == header:
@@ -114,6 +124,9 @@ async def _read(
             request = f"{mode:02X}{number:0{width * 2}X}"
             if request not in READS.get((tx, rx), ()) or len(report["reads"]) >= 14:
                 raise ValueError("Richiesta non consentita")
+            # A rejected sample ends only its own series of optional DIDs.
+            if report["probe"] == "cells29" and number in FOLLOW_UPS and number - 1 not in accepted:
+                continue
             await asyncio.sleep(GAP_SECONDS)
             if not healthy():
                 report["status"] = "bms_stop"
@@ -187,9 +200,13 @@ async def _read(
                 else:
                     if field.key in probe_keys:
                         report["probe_values"][field.key] = value
+                        if (tx, rx) == LBC29:
+                            report["timestamps"][field.key] = _now()
                     else:
                         report["values"][field.key] = value
                         report["timestamps"][field.key] = _now()
+            if row["status"] == "ok":
+                accepted.add(number)
     report["status"] = (
         "ok"
         if len(report["values"]) + len(report.get("probe_values", {})) == len(signals)
@@ -205,11 +222,16 @@ def _evaluate_probe(report: dict) -> None:
     values = report["values"]
     checks = report["checks"] = {}
     if "cell_min_v" in extra and "cell_max_v" in extra:
-        low, high = extra["cell_min_v"], extra["cell_max_v"]
-        if low <= high and low <= extra.get("cell_1_v", low) <= high:
-            checks["spread_mv"] = round((high - low) * 1000, 3)
+        spread = SPREAD.compute(extra)
+        stamps = report["timestamps"]
+        if spread is not None:
+            checks[SPREAD.key] = spread
+            stamps[SPREAD.key] = max(stamps["cell_min_v"], stamps["cell_max_v"])
         else:
             checks["inconsistent_cells"] = True
+            # Retain the raw record for review, suppress contradictory cell samples in HA.
+            for key in CELL_KEYS:
+                stamps.pop(key, None)
             if report["status"] == "ok":
                 report["status"] = "partial"
     for first, second, label in (

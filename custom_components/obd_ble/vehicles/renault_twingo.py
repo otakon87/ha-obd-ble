@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
-from .base import PidDefinition, VehicleProfile, u16, u32
+from .base import DerivedDefinition, PidDefinition, VehicleProfile, u16, u32
 
 EVC = (0x7E4, 0x7EC)
 TDB = (0x743, 0x763)
@@ -250,17 +250,161 @@ CANDIDATES = (
     ),
 )
 
+LBC29 = (0x18DADBF1, 0x18DAF1DB)
+BCB = (0x792, 0x793)
+
+
+def _cell(data: bytes) -> float:
+    return u16(data) / 1024
+
+
+def _cell_signal(index: int) -> PidDefinition:
+    return _signal(
+        f"cell_{index}_v",
+        f"Tensione cella {index} LBC",
+        LBC29,
+        f"22{0x9020 + index:04X}",
+        2,
+        _cell,
+        "V",
+        "voltage",
+        2,
+        4.5,
+        precision=4,
+    )
+
+
+def _temperature_signal(index: int) -> PidDefinition:
+    return _signal(
+        f"temp_{index}_c",
+        f"Temperatura sonda {index} LBC",
+        LBC29,
+        f"22{0x9130 + index:04X}",
+        2,
+        lambda p: u16(p) / 16 - 40,
+        "°C",
+        "temperature",
+        -39,
+        90,
+        precision=2,
+    )
+
+
+# Keep the original battery29 order for comparison with a4.
+CELLS = tuple(_cell_signal(i) for i in range(1, 7))
+TEMPERATURES = tuple(_temperature_signal(i) for i in range(1, 5))
+USER_SOC = _signal(
+    "soc_29",
+    "SOC utente LBC 29 bit",
+    LBC29,
+    "229002",
+    2,
+    lambda p: u16(p) / 100,
+    "%",
+    "battery",
+    0.01,
+    100,
+    precision=2,
+)
+MINIMUM = _signal(
+    "cell_min_v",
+    "Tensione minima celle LBC",
+    LBC29,
+    "229009",
+    2,
+    _cell,
+    "V",
+    "voltage",
+    2,
+    4.5,
+    precision=4,
+)
+MAXIMUM = _signal(
+    "cell_max_v",
+    "Tensione massima celle LBC",
+    LBC29,
+    "229007",
+    2,
+    _cell,
+    "V",
+    "voltage",
+    2,
+    4.5,
+    precision=4,
+)
+BATTERY29 = (
+    CELLS[0],
+    USER_SOC,
+    _signal(
+        "soh_29",
+        "SOH LBC 29 bit",
+        LBC29,
+        "229003",
+        2,
+        lambda p: u16(p) / 100,
+        "%",
+        None,
+        1,
+        100,
+        precision=2,
+    ),
+    _signal(
+        "pack_v",
+        "Tensione pacco LBC",
+        LBC29,
+        "229005",
+        2,
+        lambda p: u16(p) / 10,
+        "V",
+        "voltage",
+        150,
+        500,
+    ),
+    TEMPERATURES[0],
+    MINIMUM,
+    MAXIMUM,
+)
+# Both bounds and all samples are from this session. Never infer pack size.
+CELLS29 = (CELLS[0], USER_SOC, MINIMUM, MAXIMUM, *CELLS[1:], *TEMPERATURES)
+CELL_KEYS = tuple(p.key for p in (MINIMUM, MAXIMUM, *CELLS))
+LBC_SIGNALS = BATTERY29 + CELLS[1:] + TEMPERATURES[1:]
+
+
+def cell_spread(samples: Mapping[str, float | None]) -> float | None:
+    low, high = samples.get("cell_min_v"), samples.get("cell_max_v")
+    if low is None or high is None or low > high:
+        return None
+    for cell in CELLS:
+        value = samples.get(cell.key)
+        if value is not None and not low <= value <= high:
+            return None
+    return round((high - low) * 1000, 3)
+
+
+SPREAD = DerivedDefinition(
+    key="spread_mv",
+    name="Scarto tensione celle LBC (da verificare)",
+    compute=cell_spread,
+    unit="mV",
+    device_class="voltage",
+    inputs=CELL_KEYS,
+    state_class=None,
+    precision=2,
+)
+
 TWINGO = VehicleProfile(
     key="renault_twingo_electric",
     manufacturer="Renault",
     model="Twingo III Electric 22 kWh",
     name="Renault Twingo III Electric 22 kWh (sperimentale, solo test manuale)",
-    pids=STANDARD + CANDIDATES,
+    pids=STANDARD + CANDIDATES + LBC_SIGNALS,
+    derived=(SPREAD,),
     manual_only=True,
 )
 
 # Key continuity is useful for HA dashboards, but cannot prove data continuity.
 SOURCES = {p.key: f"{p.tx_header:03X}/{p.mode:02X}{p.pid:0{p.pid_bytes * 2}X}" for p in TWINGO.pids}
+SOURCES[SPREAD.key] = "18DADBF1/229007-229009"
 SOURCES["adapter_voltage"] = "ATRV"
 UNCHANGED_FROM_A1 = frozenset(
     {
@@ -275,49 +419,6 @@ UNCHANGED_FROM_A1 = frozenset(
     }
 )
 
-# Diagnostic only. Do not register these as sensors before on-car validation.
-LBC29 = (0x18DADBF1, 0x18DAF1DB)
-BCB = (0x792, 0x793)
-
-
-def _cell(data: bytes) -> float:
-    return u16(data) / 1024
-
-
-# First check the screen actually reported working on a Twingo (CanZE #703).
-BATTERY29 = (
-    _signal("cell_1_v", "Tensione cella 1", LBC29, "229021", 2, _cell, "V", None, 2, 4.5),
-    _signal(
-        "soc_29", "SOC utente", LBC29, "229002", 2, lambda p: u16(p) / 100, "%", None, 0.01, 100
-    ),
-    _signal("soh_29", "SOH", LBC29, "229003", 2, lambda p: u16(p) / 100, "%", None, 1, 100),
-    _signal(
-        "pack_v",
-        "Tensione batteria",
-        LBC29,
-        "229005",
-        2,
-        lambda p: u16(p) / 10,
-        "V",
-        None,
-        150,
-        500,
-    ),
-    _signal(
-        "temp_1_c",
-        "Temperatura sensore 1",
-        LBC29,
-        "229131",
-        2,
-        lambda p: u16(p) / 16 - 40,
-        "°C",
-        None,
-        -39,
-        90,
-    ),
-    _signal("cell_min_v", "Tensione minima", LBC29, "229009", 2, _cell, "V", None, 2, 4.5),
-    _signal("cell_max_v", "Tensione massima", LBC29, "229007", 2, _cell, "V", None, 2, 4.5),
-)
 CHARGING11 = (
     _signal(
         "mains_w",
@@ -348,15 +449,25 @@ CHARGING11 = (
         80,
     ),
 )
-PROBES = {"none": (), "battery29": BATTERY29, "charging11": CHARGING11}
+PROBES = {
+    "none": (),
+    "battery29": BATTERY29,
+    "quick29": BATTERY29,
+    "cells29": CELLS29,
+    "charging11": CHARGING11,
+}
 
 
 def plan(extended: bool, probe: str) -> tuple[PidDefinition, ...]:
     if probe == "none":
-        return TWINGO.pids if extended else STANDARD
+        return STANDARD + CANDIDATES if extended else STANDARD
     if extended or probe not in PROBES:
         raise ValueError("Scegli una sola prova")
     keys = {"odometer", "range", "soh", "soc", "peb_voltage"}
-    if probe == "charging11":
+    if probe == "cells29":
+        keys = {"soc"}
+    elif probe == "quick29":
+        keys = {"soc", "range"}
+    elif probe == "charging11":
         keys.update(("hv_voltage", "hv_current"))
     return tuple(p for p in TWINGO.pids if p.key in keys) + PROBES[probe]

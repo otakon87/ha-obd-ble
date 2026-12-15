@@ -401,3 +401,113 @@ async def test_timeout_during_battery(rig):
     assert result["protocol"] == "unconfirmed"
     assert result["disconnect"] == "ok"
     assert result["transcript"][-1]["cmd"] == "ATCRA18DAF1DB"
+
+
+@pytest.mark.parametrize(("probe", "size"), [("cells29", 14), ("quick29", 9)])
+async def test_lbc_plans_and_replay(rig, probe, size):
+    from scripts.twingo_replay import decode_report
+
+    adapter, run = rig
+    report = await run(probe=probe)
+    assert report["status"] == "ok" and report["protocol"] == "restored"
+    assert report["checks"]["spread_mv"] == 7.812
+    assert report["checks"]["soc_delta_pp"] == 0
+    assert report["timestamps"]["spread_mv"] == report["timestamps"]["cell_max_v"]
+    assert report["probe_values"].keys() <= report["timestamps"].keys()
+    assert decode_report(report)["valori"] == report["values"] | report["probe_values"]
+    cmds = adapter.commands
+    assert cmds.count("ATSP7") == 1 and cmds[-1] == "ATSP6"
+    assert cmds.count("ATCRA18DAF1DB") == 1
+    requests = [item["request"] for item in report["reads"]]
+    assert len(set(requests)) == len(requests) == size
+    if probe == "quick29":
+        assert requests == ["223451", "222002", *BATTERY_REPLIES]
+        assert "ATSH743" not in cmds and "ATSH75A" not in cmds
+    else:
+        assert requests == [
+            "222002",
+            "229021",
+            "229002",
+            "229009",
+            "229007",
+            "229022",
+            "229023",
+            "229024",
+            "229025",
+            "229026",
+            "229131",
+            "229132",
+            "229133",
+            "229134",
+        ]
+        assert report["probe_values"]["temp_4_c"] == 22
+        assert report["probe_values"]["cell_6_v"] == 3842 / 1024
+    adapter.disconnect.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("request_id", "response", "skipped"),
+    [
+        ("229022", "18DAF1DB037F2231", {"229023", "229024", "229025", "229026"}),
+        ("229024", "18DAF1DB05629024FFFF", {"229025", "229026"}),
+        ("229132", "18DAF1DB056291320000", {"229133", "229134"}),
+        ("229132", "NO DATA", {"229133", "229134"}),
+        (
+            "229021",
+            "NO DATA",
+            {
+                "229002",
+                "229009",
+                "229007",
+                "229022",
+                "229023",
+                "229024",
+                "229025",
+                "229026",
+                "229131",
+                "229132",
+                "229133",
+                "229134",
+            },
+        ),
+    ],
+)
+async def test_cells_stop_series(rig, request_id, response, skipped):
+    adapter, run = rig
+    adapter.replies[request_id] = response
+    report = await run(probe="cells29")
+    assert report["status"] == "partial"
+    assert report["protocol"] == "restored" and report["disconnect"] == "ok"
+    assert set(report["not_attempted"]) == skipped
+    assert skipped.isdisjoint(adapter.commands)
+    assert adapter.commands.count(request_id) == 1
+
+
+async def test_cells_guard_interrupts_without_further_commands(rig):
+    adapter, run = rig
+    report = await run(probe="cells29", healthy=lambda: "229023" not in adapter.commands)
+    assert report["status"] == "bms_stop"
+    assert adapter.commands[-1] == "229023"
+    assert report["protocol"] == "unconfirmed"
+    assert report["disconnect"] == "ok"
+
+
+async def test_cells_reject_contradictory_later_cell(rig):
+    from custom_components.obd_ble.twingo import _fresh_samples
+
+    adapter, run = rig
+    adapter.replies["229026"] = "18DAF1DB056290260F05"
+    report = await run(probe="cells29")
+    assert report["status"] == "partial"
+    assert report["checks"]["inconsistent_cells"]
+    assert report["probe_values"]["cell_6_v"] == 3845 / 1024
+    assert "spread_mv" not in report["checks"]
+    assert not any(key.startswith("cell_") for key in report["timestamps"])
+    assert _fresh_samples(report).keys() == {
+        "soc",
+        "soc_29",
+        "temp_1_c",
+        "temp_2_c",
+        "temp_3_c",
+        "temp_4_c",
+    }

@@ -1,8 +1,8 @@
 # Twingo III Electric 22 kWh · perché provare due profili Zoe
 
-**14 dicembre 2026 · Esperimento 0.3.1a4**
+**14 dicembre 2026 · Esperimento 0.3.1a5**
 
-La prima domanda è se il controller batteria (LBC) risponde a una richiesta di tensione di cella sulla coppia di indirizzi della Zoe Ph2. La seconda è se il caricatore di bordo (BCB) misura la potenza attiva di rete. Sono prove indipendenti, selezionabili una alla volta nella [guida operativa](TWINGO_TEST.md).
+La prova fisica con Veepeak e 0.3.1a4 ha ottenuto sette risposte dalla LBC della Twingo sugli indirizzi Zoe Ph2. Si possono quindi confrontare le sorgenti a 11 e 29 bit sulla stessa vettura. Il comportamento del caricatore BCB resta da verificare separatamente durante una ricarica già in corso. Consultare la [guida operativa](TWINGO_TEST.md).
 
 ## Cosa sappiamo
 
@@ -31,6 +31,19 @@ Se arriva NO DATA alla prima lettura LBC, le restanti sei vengono saltate. Se ar
 
 Confrontare il SOC utente con il quadro ad almeno due livelli di carica. I SOC interno e visualizzato possono differire. Uno scarto fra minimo e massimo espresso in mV è significativo solo per campioni coerenti e a carico stabile. Un singolo scarto non dimostra un difetto o un bilanciamento in corso. Il numero di celle e di sonde della Twingo resta da verificare. Nessuna scansione completa.
 
+## Campionamento delle celle e delle temperature · cells29
+
+La 0.3.1a5 usa solo le [prime sei tensioni](https://github.com/pjpetrov/zoeweb/blob/eb8bc28af89d30a285ec74c530c96730182431e7/assets/ZOE_Ph2/LBC_Fields.csv#L138-L143) e le [prime quattro sonde](https://github.com/pjpetrov/zoeweb/blob/eb8bc28af89d30a285ec74c530c96730182431e7/assets/ZOE_Ph2/LBC_Fields.csv#L701-L704) di Zoe Ph2 come ipotesi per la Twingo. Gli identificatori sono in una lista chiusa. Nessuna ricerca dell'ultimo identificatore disponibile.
+
+| Richieste | Quantità | Conversione | Riscontro fisico |
+|---|---:|---|---|
+| 229021–229026 | 6 | U16 / 1024 V | solo 229021 |
+| 229131–229134 | 4 | U16 / 16 − 40 °C | solo 229131 |
+| 229009 e 229007 | 2 | U16 / 1024 V | entrambe le risposte osservate |
+| 222002 e 229002 | 2 | rispettivamente U16 / 50 e U16 / 100 % | entrambe le risposte osservate |
+
+Lo scarto in millivolt usa gli estremi dichiarati dalla LBC, indipendentemente da quante celle si leggono singolarmente. La 0.3.1a5 non assume la posizione fisica delle sonde o la topologia del pacco. Non applica fattori empirici per far coincidere i due SOC. La prova rapida usa i sette campi di `battery29` e solo due riferimenti EVC, autonomia e SOC.
+
 ## Ricarica · charging11
 
 Sette riferimenti a 11 bit comprendono anche tensione e corrente EVC. La [scheda BCB specifica Twingo](https://github.com/pjpetrov/zoeweb/blob/eb8bc28af89d30a285ec74c530c96730182431e7/assets/Twingo_3_Ph2/BCB-OBC_Fields.csv#L104-L173) è disponibile direttamente e documenta altre quattro letture a 792 → 793.
@@ -46,7 +59,7 @@ La stessa richiesta 222001 all'EVC ha un altro significato. La riproduzione cont
 
 ## Storico e verifiche ancora aperte
 
-La [schermata CanZE](https://github.com/fesch/CanZE/blob/2b750d60c1f494d9ec7144f4fdd03afa6e1f8418/app/src/main/java/lu/fisch/canze/activities/ChargingHistActivity.java#L48-L71) distingue le sessioni storiche dai contatori cumulativi. Sono candidati futuri i gruppi EVC 2233D4–2233D9 e i [contatori LBC Ph2](https://github.com/pjpetrov/zoeweb/blob/eb8bc28af89d30a285ec74c530c96730182431e7/assets/ZOE_Ph2/LBC_Fields.csv#L881-L916) 229210 e 229215 per le cariche complete e parziali, 229243 e 229247 per le energie caricate e recuperate. La 0.3.1a4 non interroga lo storico.
+La [schermata CanZE](https://github.com/fesch/CanZE/blob/2b750d60c1f494d9ec7144f4fdd03afa6e1f8418/app/src/main/java/lu/fisch/canze/activities/ChargingHistActivity.java#L48-L71) distingue le sessioni storiche dai contatori cumulativi. Sono candidati futuri i gruppi EVC 2233D4–2233D9 e i [contatori LBC Ph2](https://github.com/pjpetrov/zoeweb/blob/eb8bc28af89d30a285ec74c530c96730182431e7/assets/ZOE_Ph2/LBC_Fields.csv#L881-L916) 229210 e 229215 per le cariche complete e parziali, 229243 e 229247 per le energie caricate e recuperate. La 0.3.1a5 non interroga lo storico.
 
 ## Riscontro sui due PDF di ForumElettrico
 

@@ -39,7 +39,10 @@ async def test_manual_entry_and_bms_guard(hass):
         assert entry.runtime_data.update_interval is None
         await entry.runtime_data.async_refresh()
         track.assert_not_called()
-        assert len(hass.states.async_entity_ids("sensor")) == len(TWINGO.pids) + 2
+        assert (
+            len(hass.states.async_entity_ids("sensor"))
+            == len(TWINGO.pids) + len(TWINGO.derived) + 2
+        )
         assert not hass.states.async_entity_ids("binary_sensor")
         target = "sensor.test_bms"
 

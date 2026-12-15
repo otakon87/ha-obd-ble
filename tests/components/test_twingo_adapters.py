@@ -56,7 +56,9 @@ async def run(*adapters, model=AUTO, probe="adapter", retry=None, healthy=lambda
 
 @pytest.mark.parametrize("model", [VEEPEAK, VGATE])
 @pytest.mark.parametrize("manual", [True, False])
-@pytest.mark.parametrize("probe", ["adapter", "none", "battery29", "charging11"])
+@pytest.mark.parametrize(
+    "probe", ["adapter", "none", "battery29", "charging11", "cells29", "quick29"]
+)
 async def test_two_models(model, manual, probe):
     dev = Adapter(model)
     if probe == "charging11":
@@ -234,7 +236,7 @@ async def test_swap_and_return(hass):
             }
 
         before = ids()
-        assert len(before) == 19
+        assert len(before) == 35
         for address, model in [(OTHER, VGATE), (MAC, VEEPEAK)]:
             form = await hass.config_entries.flow.async_init(
                 "obd_ble", context={"source": "reconfigure", "entry_id": entry.entry_id}
@@ -463,3 +465,63 @@ async def test_late_notification_not_accepted():
     result = await run(first, second, retry=lambda: True)
     assert result["status"] == "ok"
     assert result["adapter"]["attempts"] == 2
+
+
+async def test_lbc_samples_never_mix_sweeps(hass):
+    from custom_components.obd_ble.vehicles.renault_twingo import SOURCES
+
+    entry = await setup(hass)
+    hass.states.async_set("sensor.jk", "10")
+    first = Adapter()
+    second = Adapter()
+    second.replies["229009"] = "18DAF1DB056290090EFA"
+    second.replies["229007"] = "NO DATA"
+
+    def state(key):
+        return next(
+            s
+            for s in hass.states.async_all("sensor")
+            if s.attributes.get("obd_source") == SOURCES[key]
+        )
+
+    async def invoke(probe):
+        return await hass.services.async_call(
+            "obd_ble",
+            "twingo_test",
+            {
+                "config_entry_id": entry.entry_id,
+                "bms_sensor": "sensor.jk",
+                "stationary": True,
+                "dashboard_soc": 59,
+                "probe": probe,
+            },
+            blocking=True,
+            return_response=True,
+        )
+
+    with (
+        patch.object(twingo, "_slot_state", return_value="free"),
+        patch(
+            "custom_components.obd_ble.twingo.bluetooth.async_ble_device_from_address",
+            return_value=object(),
+        ),
+        patch("bleak.BleakClient", side_effect=[first, second]) as radio,
+    ):
+        full = await invoke("cells29")
+        assert full["comparison"]["soc_29"]["delta"] == 1
+        assert full["comparison"]["soc_lbc"]["measured"] is None
+        assert state("soc_lbc").state == "unknown"
+        assert state("spread_mv").attributes["in_last_test"]
+        assert state("spread_mv").attributes["unit_of_measurement"] == "mV"
+        assert state("temp_4_c").attributes["in_last_test"]
+        with patch.object(hass.loop, "time", return_value=hass.loop.time() + 121):
+            reduced = await invoke("quick29")
+        assert reduced["status"] == "partial"
+        assert "spread_mv" not in reduced["checks"]
+        assert state("cell_min_v").attributes["in_last_test"]
+        for key in ("spread_mv", "cell_max_v", "temp_4_c"):
+            assert not state(key).attributes["in_last_test"]
+            assert state(key).attributes["sampled_at"] == full["timestamps"][key]
+        assert float(state("spread_mv").state) == full["checks"]["spread_mv"]
+        assert radio.call_count == 2
+    assert await hass.config_entries.async_unload(entry.entry_id)

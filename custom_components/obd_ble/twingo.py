@@ -21,7 +21,7 @@ from homeassistant.util import dt as dt_util
 from .const import CONF_ADAPTER, CONF_PROFILE, DOMAIN
 from .elm.adapters import AUTO
 from .elm.transport import BleSerialTransport
-from .vehicles.renault_twingo import PROBES, TWINGO
+from .vehicles.renault_twingo import PROBES, SPREAD, TWINGO
 from .vehicles.twingo_sweep import run_sweep
 
 SERVICE = "twingo_test"
@@ -77,6 +77,18 @@ def _compare(values: dict, data: dict) -> dict:
                 "delta": round(value - data[reference], 4) if value is not None else None,
             }
     return comparison
+
+
+def _fresh_samples(report: dict) -> dict:
+    """Only accepted readings from this sweep may update the HA snapshot."""
+    samples = report["values"].copy()
+    stamps = report["timestamps"]
+    for key, value in report.get("probe_values", {}).items():
+        if key in stamps:
+            samples[key] = value
+    if SPREAD.key in stamps:
+        samples[SPREAD.key] = report["checks"][SPREAD.key]
+    return samples
 
 
 def register_test(hass: HomeAssistant) -> None:
@@ -211,11 +223,12 @@ def register_test(hass: HomeAssistant) -> None:
                 coordinator.last_vehicle.update(report["vehicle"])
             prev = coordinator.data
             times = prev.timestamps | report["timestamps"]
-            latest = max((times[key] for key in report["values"]), default=None)
+            fresh = _fresh_samples(report)
+            latest = max((times[key] for key in fresh), default=None)
             coordinator.async_set_updated_data(
                 replace(
                     prev,
-                    values=prev.values | report["values"],
+                    values=prev.values | fresh,
                     timestamps=times,
                     adapter_voltage=report.get("adapter_voltage", prev.adapter_voltage),
                     last_success=datetime.fromisoformat(latest) if latest else prev.last_success,

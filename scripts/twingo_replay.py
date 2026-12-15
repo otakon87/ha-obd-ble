@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "custom_components"
 
 from elm.elm327 import ElmError
 from elm.obd import assemble_isotp_messages, extract_payload, parse_frame_line
-from vehicles.renault_twingo import PROBES, TWINGO
+from vehicles.renault_twingo import CANDIDATES, PROBES, STANDARD
 
 
 def decode_report(document: dict) -> dict:
@@ -21,7 +21,7 @@ def decode_report(document: dict) -> dict:
     if not report or not report.get("transcript") or not report.get("reads"):
         raise ValueError("Il JSON non contiene una prova OBD con trascrizione")
     routes = {}
-    for p in TWINGO.pids + PROBES[report.get("probe", "none")]:
+    for p in STANDARD + CANDIDATES + PROBES[report.get("probe", "none")]:
         request = f"{p.mode:02X}{p.pid:0{p.pid_bytes * 2}X}"
         route = f"{p.tx_header:03X}", f"{p.rx_header:03X}", request
         routes.setdefault(route, []).append(p)

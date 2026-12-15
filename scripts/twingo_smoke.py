@@ -65,6 +65,10 @@ class Adapter:
         self.is_connected = False
         self.commands = []
         self.replies = dict(self.replies)
+        for i in range(2, 7):
+            self.replies[f"22902{i}"] = f"18DAF1DB0562902{i}{0x0EFC + i:04X}"
+        for i in range(2, 5):
+            self.replies[f"22913{i}"] = f"18DAF1DB0562913{i}{0x03C0 + i * 8:04X}"
         if model == VGATE:
             self.replies["ATI"] = "ELM327 v2.3"
             self.replies["ATZ"] = "ELM327 v2.3"
@@ -155,7 +159,7 @@ async def run(folder, probe="none", model=VEEPEAK):
             assert changed["reason"] == "reconfigure_successful", changed
             await hass.async_block_till_done()
             assert entry.runtime_data.address == "11:22:33:44:55:66"
-            assert len(old_ids) == 19 and set(hass.states.async_entity_ids("sensor")) == old_ids
+            assert len(old_ids) == 35 and set(hass.states.async_entity_ids("sensor")) == old_ids
         descriptions = await async_get_all_descriptions(hass)
         assert set(descriptions["obd_ble"]["twingo_test"]["fields"]) == {
             "config_entry_id",
@@ -203,18 +207,31 @@ async def run(folder, probe="none", model=VEEPEAK):
         return
     if probe != "none":
         assert response["comparison"]["soc"]["delta"] == -2
-        if probe == "battery29":
+        if probe in ("battery29", "quick29", "cells29"):
             assert response["protocol"] == "restored"
             assert response["comparison"]["soc_29"]["delta"] == -2
-            assert len(response["reads"]) == 12
+            assert len(response["reads"]) == {"battery29": 12, "quick29": 9, "cells29": 14}[probe]
         if probe == "charging11":
             assert response["probe_values"]["mains_w"] == 6000
             assert len(response["reads"]) == 11
         result = await diagnostics.async_get_config_entry_diagnostics(hass, entry)
         assert result["last_test"]["probe_values"] == response["probe_values"]
-        assert result["last_valid"].keys().isdisjoint(response["probe_values"])
-        assert len(hass.states.async_entity_ids("sensor")) == 20
-        print(f"Core {__version__}, {probe}, diagnostica isolata e disconnessione OK")
+        if probe == "charging11":
+            assert result["last_valid"].keys().isdisjoint(response["probe_values"])
+        else:
+            assert result["last_valid"] == response["values"] | response["probe_values"] | {
+                "spread_mv": 7.812
+            }
+            from custom_components.obd_ble.vehicles.renault_twingo import SOURCES
+
+            readings = {s.attributes.get("obd_source"): s for s in hass.states.async_all("sensor")}
+            for key, value in result["last_valid"].items():
+                state = readings[SOURCES[key]]
+                assert state.attributes["in_last_test"] and not state.attributes["verified"]
+                assert state.attributes["sampled_at"] == response["timestamps"][key]
+                assert abs(float(state.state) - value) < 0.0001, state
+        assert len(hass.states.async_entity_ids("sensor")) == 36
+        print(f"Core {__version__}, {probe}, diagnostica e disconnessione OK")
         assert await hass.config_entries.async_unload(entry.entry_id)
         await hass.async_stop(force=True)
         return
@@ -231,9 +248,9 @@ async def run(folder, probe="none", model=VEEPEAK):
     assert response["comparison"]["odometer"]["delta"] == 0
     assert response["flow_control"] == "restored"
     assert len(response["reads"]) == 14
-    assert len(entities) == 19 and all(
-        e.state not in ("unknown", "unavailable") for e in entities
-    ), entities
+    assert len(entities) == 35
+    assert sum(e.state != "unknown" for e in entities) == 19
+    assert all(e.state != "unavailable" for e in entities)
     result = await diagnostics.async_get_config_entry_diagnostics(hass, entry)
     assert address not in json.dumps(result)
     print(f"Core {__version__}, {len(entities)} entità, 14 letture simulate, disconnessione OK")
@@ -246,7 +263,9 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--probe", choices=("none", "adapter", "battery29", "charging11"), default="none"
+        "--probe",
+        choices=("none", "adapter", "battery29", "charging11", "cells29", "quick29"),
+        default="none",
     )
     parser.add_argument("--model", choices=(VEEPEAK, VGATE), default=VEEPEAK)
     args = parser.parse_args()

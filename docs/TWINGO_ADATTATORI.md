@@ -1,6 +1,6 @@
 # Twingo · Veepeak BLE e Vgate iCar Pro 2S
 
-**Versione locale 0.3.1a4, 14 dicembre 2026** — Il profilo Renault richiede sempre un'azione manuale a veicolo fermo. Nessuna modifica al firmware ESPHome. Non è stato eseguito alcun test fisico con il Vgate.
+**Versione locale 0.3.1a5, 14 dicembre 2026** — Il profilo Renault richiede sempre un'azione manuale a veicolo fermo. Nessuna modifica al firmware ESPHome. Non è stato eseguito alcun test fisico con il Vgate.
 
 ## Configurazione e sostituzione
 
@@ -9,7 +9,7 @@
 3. Scegliere l'indirizzo BLE del dispositivo giusto oppure digitarlo. Controllare l'indirizzo anche se il nome coincide. La schermata mostra anche dispositivi estranei. Un nome o un UUID pubblicizzato fornisce un indizio. La verifica richiede la connessione. Non scegliere il BMS. Evitare collegamenti simultanei da telefono.
 4. Scegliere **Auto (GATT)** oppure vincolare il modello a **Veepeak BLE** o **Vgate iCar Pro 2S**. Salvare. Il cambio ricarica la voce e azzera la diagnostica in memoria. Prima di procedere salvare il rapporto precedente. Gli identificativi delle entità conservano la chiave iniziale per mantenere la continuità dello storico, anche se contengono il vecchio indirizzo. La tensione dell'adattatore riparte da sconosciuta.
 5. Con JK regolare, slot libero, quadro acceso, auto ferma in P e freno di stazionamento inserito, eseguire **una volta** la prova **Solo adattatore BLE ed ELM327**. Lasciare disattivate prova estesa e riconnessione. Verificare che siano presenti il servizio atteso e un'identificazione ELM o STN. Attendere la disconnessione, verificare lo slot sul proxy e osservare il JK per almeno due minuti prima di una prova veicolo. Per tornare alla Veepeak ripetere la riconfigurazione con il suo indirizzo.
-6. In caso di difficoltà, non avviare un ciclo di tentativi. Se si desidera ripristinare il codice precedente, prima riconfigurare la Veepeak sulla voce originale. Le versioni precedenti usano il MAC attivo come identificativo delle entità. In alternativa ripristinare il backup anteriore alla sostituzione.
+6. In caso di difficoltà, non avviare un ciclo di tentativi. Se si desidera ripristinare il codice precedente, prima riconfigurare la Veepeak sulla voce originale. Le versioni anteriori alla 0.3.1a4 usano il MAC attivo come identificativo delle entità. In alternativa ripristinare il backup anteriore alla sostituzione.
 
 Esempio per **Strumenti per sviluppatori → Azioni**. Compilare i campi con la voce Twingo e il sensore JK effettivi. La conferma è valida soltanto a quadro acceso e nelle condizioni sopra indicate.
 

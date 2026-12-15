@@ -1,12 +1,22 @@
-# Twingo III Electric 22 kWh · prova locale 0.3.1a4
+# Twingo III Electric 22 kWh · prova locale 0.3.1a5
 
-**Stato al 14 dicembre 2026** — Prova manuale in sola lettura. La versione 0.3.1a4 è stata verificata offline. Nella 0.3.1a1 il chilometraggio coincideva col quadro in entrambe le prove reali. Anche l’autonomia, interrogata solo nella prova estesa, coincideva. La Veepeak si è presentata come ELM327 v2.2, con FFF1 per le notifiche e FFF2 per la scrittura. Il proxy ha liberato lo slot dopo entrambi i collegamenti. Non risultano interruzioni del BMS nella finestra osservata. Il sonno delle ECU e le nuove misure della batteria rimangono da verificare.
+**Uso sperimentale, manuale e in sola lettura.** Con la 0.3.1a4 e la Veepeak la Twingo ha risposto a tutte le 12 richieste di `battery29`. Il quadro ha confermato autonomia e distanza. La LBC ha restituito sette letture a 29 bit. Il protocollo è tornato a 11 bit, lo slot si è liberato e nel controllo successivo di oltre due minuti il JK BMS ha continuato ad aggiornarsi. Una singola sessione non convalida le formule. La 0.3.1a5 è stata collaudata offline.
 
-### Se hai già installato una versione precedente
+## Passaggio dalla 0.3.1a4
 
-Conserva l'ultima diagnostica prima del riavvio. Salva la vecchia cartella fuori da `custom_components`, sostituiscila con `custom_components/obd_ble` della 0.3.1a4 e riavvia Core. **Mantieni la voce esistente**. Attendi che il JK BMS abbia ripreso a trasmettere prima di iniziare il test. Le 19 entità attive comprendono 17 segnali, la tensione adattatore e l'ora di ultima lettura valida. La vecchia entità SOH LBC può restare nel registro come non fornita.
+Conserva l'ultima diagnostica prima del riavvio. Salva la vecchia cartella fuori da `custom_components`, sostituiscila con `custom_components/obd_ble` della 0.3.1a5 e riavvia Core. **Mantieni la voce esistente**. Attendi che il JK BMS abbia ripreso a trasmettere. Non riavviare il nodo ESP32.
 
-Il SOC standard ha restituito zero in entrambe le sessioni con batteria parzialmente carica. Le prove a 11 bit escludono `015B`, `019A` e la famiglia `2290xx`. Il SOC ora proviene da `222002` sulla centralina EVC. La cronologia precedente rimane intatta. Al passaggio dalla a1 il sensore riparte da sconosciuto. La chiave dell'entità è rimasta la stessa, quindi il suo ID può ancora contenere `soc_obd`. Controllare l'attributo `obd_source`. Il SOC utente letto dal controller LBC ha una propria entità. Non usare nessuno dei due per automatizzare la ricarica durante il collaudo.
+Con le impostazioni predefinite, le 19 entità esistenti conservano la propria identità. Le 16 nuove portano il totale a **35**. I dati della diagnostica a4 non sono importati automaticamente. Ogni nuova entità rimane sconosciuta fino alla prima lettura valida del piano corrispondente.
+
+| Entità aggiunte | Numero | Prove che le aggiornano |
+|---|---:|---|
+| SOC utente LBC 29 bit, tensione cella 1, sonda 1, minimo, massimo e scarto celle | 6 | `battery29`, `quick29`, `cells29` |
+| SOH LBC e tensione pacco | 2 | `battery29`, `quick29` |
+| Celle 2–6 e sonde 2–4 | 8 | `cells29`, identificatori da verificare sulla vettura |
+
+**Prossima prova con la Veepeak già collaudata** — A un livello di carica diverso, scegliere una sola volta **Celle 1–6 e sonde 1–4 a 29 bit** (`cells29`). Disattivare prova estesa e riconnessione. Annotare il SOC del quadro per confrontare EVC e LBC. Questa prova non aggiorna autonomia, distanza, SOH o tensione del pacco. Per ottenere SOH e tensione in una sessione successiva scegliere `quick29` oppure `battery29`. Con un adattatore nuovo fare prima la prova del solo adattatore.
+
+Il SOC standard ha restituito zero in entrambe le sessioni con batteria parzialmente carica. Le prove a 11 bit escludono `015B`, `019A` e la famiglia `2290xx`. Il SOC ora proviene da `222002` sulla centralina EVC. La cronologia precedente rimane intatta. Al passaggio dalla a1 il sensore riparte da sconosciuto. La chiave dell'entità è rimasta la stessa, quindi il suo ID può ancora contenere `soc_obd`. Controllare l'attributo `obd_source`. Il SOC utente LBC a 29 bit (`18DADBF1/229002`) rimane distinto dal SOC EVC (`7E4/222002`) e dalla precedente ipotesi LBC a 11 bit (`79B/2101`). Il ruolo del SOC EVC come SOC interno resta da confermare. Evitare automazioni di ricarica durante il collaudo.
 
 ## Quale prova scegliere
 
@@ -17,18 +27,20 @@ Il SOC standard ha restituito zero in entrambe le sessioni con batteria parzialm
 | `adapter` | No | 0 richieste ECU | ATI e lettura della tensione ATRV |
 | Nessuna (`none`) | No | 8 | Quadro, EVC e PEB a 11 bit |
 | Nessuna (`none`) | Sì | 14 | Include i gruppi 2101 e 2104 della LBC a 11 bit |
-| `battery29` | No | 12 | Cinque riferimenti a 11 bit e sette candidati batteria a 29 bit |
+| `battery29` | No | 12 | Cinque riferimenti a 11 bit e sette letture batteria a 29 bit |
+| `quick29` | No | 9 | Autonomia e SOC EVC, poi le stesse sette letture LBC |
+| `cells29` | No | 14 | SOC EVC e LBC, estremi LBC, sei celle e quattro sonde |
 | `charging11` | No | 11 | Rete e batteria durante una ricarica AC già in corso |
 
-Le prove mirate sono alternative. Attendere la verifica dello slot e della continuità del JK prima di qualsiasi altra sessione. I parametri esclusivi delle due prove mirate compaiono solo nella diagnostica. Rimangono 19 entità.
+Le prove mirate sono alternative. Attendere la verifica dello slot e della continuità del JK prima di qualsiasi altra sessione. I campi specifici di ricarica BCB restano nella diagnostica. Nessun piano viene eseguito automaticamente.
 
 ## Installazione e ripristino
 
 1. Eseguire un backup di Home Assistant. Se è già presente `obd_ble`, salvare la vecchia cartella fuori da `custom_components`. Disabilitare eventuali voci che interrogano lo stesso adattatore. Il dominio è condiviso con il progetto originale.
-2. Estrarre lo ZIP su computer. Anche lo ZIP del branch GitHub va bene. Copiare **solo** la cartella `custom_components/obd_ble` in `/config/custom_components/`. Verificare che il percorso risultante sia `/config/custom_components/obd_ble/manifest.json`, versione `0.3.1a4`. Evitare sovrapposizioni di versioni. Nessun aggiornamento ESPHome o installazione HACS.
+2. Estrarre lo ZIP su computer. Anche lo ZIP del branch GitHub va bene. Copiare **solo** la cartella `custom_components/obd_ble` in `/config/custom_components/`. Verificare che il percorso risultante sia `/config/custom_components/obd_ble/manifest.json`, versione `0.3.1a5`. Evitare sovrapposizioni di versioni. Nessun aggiornamento ESPHome o installazione HACS.
 3. Riavviare Home Assistant Core in una finestra adatta. Durante il riavvio HA interrompe temporaneamente la raccolta degli stati. Attendere la ripresa stabile del JK BMS. Non riavviare il nodo ESP32.
 4. Solo alla prima installazione, in **Impostazioni → Dispositivi e servizi → Aggiungi integrazione** cercare **OBD BLE Vehicle Monitor**, scegliere l’adattatore BLE e inserire il nome Twingo. Selezionare espressamente **Renault Twingo III Electric 22 kWh (sperimentale, solo test manuale)**. Gli altri profili si connettono automaticamente.
-5. Con la Twingo non partono scansioni dedicate, connessioni, polling o letture VIN alla configurazione, alla ricezione degli annunci o al riavvio. Le 19 entità inizialmente sconosciute sono normali. L'azione amministrativa è l'unico avvio previsto. Non usare il REPL, il banco generico o un'automazione periodica.
+5. Con la Twingo non partono scansioni dedicate, connessioni, polling o letture VIN alla configurazione, alla ricezione degli annunci o al riavvio. Le 35 entità inizialmente sconosciute sono normali. L'azione amministrativa è l'unico avvio previsto. Non usare il REPL, il banco generico o un'automazione periodica.
 6. Per tornare indietro attendere la fine della prova, disabilitare o rimuovere la voce Twingo, ripristinare la cartella precedente oppure togliere la cartella appena aggiunta se non ci sono altre voci. Riavviare Core. Se necessario ripristinare il backup. Non modificare i file interni di Home Assistant.
 
 ## Una sessione da fermo
@@ -55,7 +67,7 @@ La prima verifica utile è un confronto a un livello di carica diverso dal prece
 | `reads` | TX, RX previsto, richiesta, ora UTC, stato ed eventuale payload privo di servizio e identificatore. `incomplete` può indicare un errore prima dell'invio, anche nell'impostazione dell'header. |
 | `comparison` | Per ciascun riferimento inserito, `dashboard` è il quadro, `measured` il dato di questa prova e `delta` il dato meno il quadro, in km o punti percentuali. Un valore mancante produce `null`. Non si usa il quadro per riempire un sensore. |
 | `not_attempted` | Richieste del piano scelto che non hanno raggiunto la fase di interrogazione. Una riga `incomplete` può anche indicare un mancato invio. |
-| `probe_values` | Letture sperimentali della prova mirata. Sono separate dalle entità e da `last_valid`. |
+| `probe_values` | Letture sperimentali della prova mirata. Le letture LBC accettate hanno un orario in `timestamps` e aggiornano le entità e `last_valid`. I campi BCB restano separati. |
 | `checks` | Differenze tra LBC a 29 bit ed EVC in punti percentuali, tra LBC e PEB in V e scarto celle in mV se coerenti. In ricarica, potenza DC firmata in W solo con tensione e corrente della stessa prova. |
 | `protocol` | Dopo il passaggio a 29 bit, `restored` indica conferma ELM del ritorno a 11 bit. Con `unconfirmed`, fermarsi e controllare il registro. |
 | `flow_control` | Per le letture LBC a 11 bit, `restored` indica il ritorno alla modalità ELM predefinita. Con `not_ready` o `custom` controllare il registro e la disconnessione. |
@@ -69,9 +81,13 @@ Il controllo BMS precede il collegamento e ogni lettura, con verifica anche dura
 
 Nelle prove veicolo, ELM con reset, eco disattivato, header visibili e protocollo 6, CAN 11 bit a 500 kbit/s. Si richiede un'identificazione ATI ELM327 o STN e conferma di ATSH e ATCRA. Filtro RX anche in software. Lista chiusa di letture 21 e 22 in esadecimale. Nessuna scansione di DID, sessione diagnostica estesa, accesso di sicurezza, scrittura ECU, cancellazione guasti, mantenimento in vita o VIN. Il controllo di flusso ISO-TP per LBC richiede l'indirizzo 79B. Dopo aver impostato ATSH e ATCRA, la versione estesa configura l'adattatore con `ATFCSH79B`, `ATFCSD300010` (pausa richiesta di 16 ms fra frame) e `ATFCSM1`. Serve conferma di ogni comando prima della richiesta 21. Al termine si invia `ATFCSM0` se la connessione e il JK sono ancora disponibili. In caso di timeout, annullamento o errore non si insiste. Ogni sessione veicolo inizia con ATZ. Compatibilità da verificare con l'adattatore reale.
 
-Solo `battery29` passa, dopo i riferimenti a 11 bit, al protocollo 7 con `ATSP7`, `ATCP18`, `ATSHDADBF1` e filtro `ATCRA18DAF1DB`. Sono accettate solo risposte con l’indirizzo previsto. Tutti i nuovi dati attesi stanno in un singolo frame. Il ritorno a `ATSP6` è condizionato al collegamento e alla salute del JK. Una perdita BLE, un timeout o un arresto per JK possono lasciare il protocollo a 29 bit. Non continuare in automatico. Ogni nuova prova veicolo inizializza comunque l’adattatore a 11 bit.
+Le prove `battery29`, `quick29` e `cells29` passano, dopo i riferimenti a 11 bit, al protocollo 7 con `ATSP7`, `ATCP18`, `ATSHDADBF1` e filtro `ATCRA18DAF1DB`. Sono accettate solo risposte con l’indirizzo previsto. Tutti i nuovi dati attesi stanno in un singolo frame. Il ritorno a `ATSP6` è condizionato al collegamento e alla salute del JK. Una perdita BLE, un timeout o un arresto per JK possono lasciare il protocollo a 29 bit. Non continuare in automatico. Ogni nuova prova veicolo inizializza comunque l’adattatore a 11 bit.
 
 Il primo `NO DATA` sulla sonda iniziale interrompe la prova. In seguito si salta il resto della centralina silenziosa. Solo sull'EVC che ha già risposto positivamente è permesso provare un DID differente dopo un singolo silenzio. Due silenzi consecutivi terminano sempre la prova. Un silenzio può indicare un identificatore assente o un'auto a riposo. Non forzare nuovi tentativi. I rifiuti 11, 12 e 31 vengono registrati e si passa alla lettura seguente. Gli altri NRC, incluso 78 senza positivo nello stesso scambio, fermano la prova. Timeout, frame indecifrabile, errore di bus o disconnessione interrompono il ciclo. Lunghezza o plausibilità errate scartano il singolo valore.
+
+In `cells29`, se una cella o una sonda viene rifiutata con NRC 11, 12 o 31 o il suo valore è fuori intervallo, si saltano i successivi identificatori della stessa serie. Un `NO DATA` sulla LBC interrompe le richieste alla LBC. Le letture saltate appaiono in `not_attempted`.
+
+Lo scarto è calcolato come (massimo LBC − minimo LBC) × 1000 in mV usando esclusivamente la prova attuale. Se manca un estremo, lo scarto precedente conserva data e valore con `in_last_test: false`. Se gli estremi sono invertiti o una delle celle lette esce dai limiti, `checks.inconsistent_cells` segnala che le tensioni restano solo nella diagnostica. Le misure sono sequenziali e possono variare con il carico. Nessuna diagnosi di guasto o bilanciamento sulla base di questo dato.
 
 ## Fonti e protocollo
 
@@ -85,7 +101,7 @@ Formule sui soli byte dati, ordine big-endian. U indica un intero senza segno bi
 | 743 → 763 | 222006 | Tensione quadro U16 / 1000 V | Twingo, TDB_Fields.csv |
 | 7E4 → 7EC | 223451 | Autonomia U16 km | EVC Zoe, coincidenza col quadro nella prima prova estesa |
 | 7E4 → 7EC | 223206 | SOH U8 % | EVC Zoe, risposta osservata, significato da confermare |
-| 7E4 → 7EC | 222002 | SOC EVC U16 / 50 % | EVC Zoe e WiCAN R110, da provare |
+| 7E4 → 7EC | 222002 | SOC EVC U16 / 50 % | EVC Zoe e WiCAN R110, risposta osservata con a4 |
 | 75A → 77E | 2270D7 | Tensione HV vista dal PEB U16 / 2 V | Twingo, PEB_Fields.csv |
 | 75A → 77E | 22703C | Totalizzatore EVC U24 km | Twingo, PEB_Fields.csv, scarto osservato di +1 km |
 | 75A → 77E | 22700C | Temperatura inverter U24 / 512 − 40 °C | Twingo, PEB_Fields.csv |
@@ -107,6 +123,12 @@ Le dimensioni LBC sono ipotesi ricavate dall'ultimo bit descritto nei file della
 Il codice originale e le nuove implementazioni restano sotto la licenza MIT inclusa. ZoeWeb (GPL-3.0) e CanZE (GPL-3.0 o successiva) sono riferimenti tecnici. Sono stati consultati singoli fatti di protocollo. Nessun sorgente, tabella importata, fixture originale o database esterno è distribuito con il componente. Le risposte dei test pubblicati sono sintetiche.
 
 ## Rapporto di sviluppo e riproduzione
+
+### Risultati 0.3.1a5
+
+Base `c9acc3f`. Su Python 3.13 con Home Assistant 2026.2.3 sono passati 254 test e i controlli Ruff e di compilazione. Sei avvisi di deprecazione provengono dal banco Bluetooth. Con Python 3.14 e Core 2026.12.2 sono state simulate sei modalità per ciascun adattatore, incluse verifica delle entità, sostituzione e disconnessione. Le risposte private della sessione a4 hanno riprodotto i 12 valori di `battery29` e il sottoinsieme di nove di `quick29`. Per `cells29` la registrazione non contiene le nuove richieste. Con silenzio simulato sulla seconda cella la prova si arresta dopo sei richieste con esito parziale. Per la prova completa di celle e sonde sono stati usati valori sintetici.
+
+### Risultati 0.3.1a4
 
 La 0.3.1a4 parte da `1c3c552`. Su Python 3.13 con HA 2026.2.3 sono passati 236 test. Gli avvisi di deprecazione provengono dal banco Bluetooth. Ruff e compilazione verificati. Su Core 2026.12.2 con Python 3.14 sono stati simulati separatamente Veepeak e Vgate in modalità adattatore, estesa, batteria e ricarica. Il passaggio da Veepeak a Vgate conserva 19 entità. Nessuna radio reale. Riproducendo le risposte disponibili della Veepeak si ritrovano cinque e sette misure rispettivamente. Le richieste mancanti sono simulate con NO DATA. Il SOC della sessione storica resta sconosciuto.
 
@@ -137,7 +159,7 @@ python3.13 -m venv .venv
 python3.14 -m venv ../core-twingo
 ../core-twingo/bin/python -m pip install -r requirements_twingo_smoke.txt
 for model in veepeak vgate_icar_pro_2s; do
-    for mode in adapter none battery29 charging11; do
+    for mode in adapter none battery29 quick29 cells29 charging11; do
         ../core-twingo/bin/python -m scripts.twingo_smoke --model "$model" --probe "$mode"
     done
 done

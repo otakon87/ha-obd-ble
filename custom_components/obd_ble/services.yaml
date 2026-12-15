@@ -42,6 +42,10 @@ twingo_test:
               value: adapter
             - label: Batteria LBC a 29 bit
               value: battery29
+            - label: Batteria rapida a 29 bit (9 richieste)
+              value: quick29
+            - label: Celle 1–6 e sonde 1–4 a 29 bit (14 richieste)
+              value: cells29
             - label: Ricarica AC a 11 bit
               value: charging11
     dashboard_soc:

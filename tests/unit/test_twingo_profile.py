@@ -11,7 +11,7 @@ PIDS = {p.key: p for p in PROFILE.pids}
 
 
 def test_manual_only():
-    assert PROFILE.manual_only and len(PIDS) == 17
+    assert PROFILE.manual_only and len(PIDS) == 32
     assert all(not pid.verified and pid.rx_header is not None for pid in PROFILE.pids)
     with pytest.raises(ValueError):
         replace(PROFILE.pids[0], rx_header=0x800)
