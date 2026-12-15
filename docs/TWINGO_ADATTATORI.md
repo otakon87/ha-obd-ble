@@ -1,6 +1,6 @@
 # Twingo · Veepeak BLE e Vgate iCar Pro 2S
 
-**Versione locale 0.3.1a5, 14 dicembre 2026** — Il profilo Renault richiede sempre un'azione manuale a veicolo fermo. Nessuna modifica al firmware ESPHome. Non è stato eseguito alcun test fisico con il Vgate.
+**Versione locale 0.3.1a6** — Il profilo Renault richiede sempre un'azione manuale a veicolo fermo. Nessuna modifica al firmware ESPHome. Non è stato eseguito alcun test fisico con il Vgate.
 
 ## Configurazione e sostituzione
 

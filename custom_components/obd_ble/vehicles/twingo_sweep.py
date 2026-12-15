@@ -13,7 +13,18 @@ from ..elm.adapters import VEEPEAK
 from ..elm.elm327 import Elm327, ElmError, NoDataError
 from ..elm.obd import NegativeResponseError, ObdDecodeError, ObdSession, parse_frame_line
 from ..elm.transport import BleSerialTransport, BleTransportError, GuardStopped
-from .renault_twingo import BCB, CELL_KEYS, EVC, LBC, LBC29, PROBES, SPREAD, plan
+from .renault_twingo import (
+    BCB,
+    CELL_KEYS,
+    CHARGING_PROBES,
+    EVC,
+    LBC,
+    LBC29,
+    PROBES,
+    SOURCES,
+    SPREAD,
+    plan,
+)
 
 SESSION_SECONDS = 40
 CLOSE_SECONDS = 4
@@ -40,11 +51,12 @@ READS = {
         "229002",
         "229003",
         "229005",
+        "22900D",
         "229131",
         "229009",
         "229007",
     },
-    (0x792, 0x793): {"22504A", "225017", "225026", "222001"},
+    (0x792, 0x793): {"22504A", "225017", "225026", "222001", "22500D"},
     (0x79B, 0x7BB): {"2101", "2104"},
 }
 
@@ -200,8 +212,10 @@ async def _read(
                 else:
                     if field.key in probe_keys:
                         report["probe_values"][field.key] = value
-                        if (tx, rx) == LBC29:
+                        if field.key in SOURCES:
                             report["timestamps"][field.key] = _now()
+                        else:
+                            report.setdefault("diagnostic_timestamps", {})[field.key] = _now()
                     else:
                         report["values"][field.key] = value
                         report["timestamps"][field.key] = _now()
@@ -241,8 +255,48 @@ def _evaluate_probe(report: dict) -> None:
     ):
         if first in extra and second in values:
             checks[label] = round(extra[first] - values[second], 3)
-    if report["probe"] == "charging11" and {"hv_voltage", "hv_current"} <= values.keys():
-        checks["dc_w_signed"] = round(values["hv_voltage"] * values["hv_current"], 2)
+    if report["probe"] in CHARGING_PROBES:
+        _evaluate_charging(report)
+
+
+def _evaluate_charging(report: dict) -> None:
+    """Compare near-contemporaneous samples from the same ECU only."""
+    samples = report["values"] | report["probe_values"]
+    times = report["timestamps"] | report.get("diagnostic_timestamps", {})
+    checks = report["checks"]
+    summary = report["charging"] = {
+        "mains_w": samples.get("mains_w"),
+        "mains_type": {0: "unknown", 1: "ac_single", 2: "ac_three", 3: "dc", 4: "ac_two"}.get(
+            samples.get("mains_type")
+        ),
+        "mains_present": samples.get("mains_present"),
+        "phase1_a": samples.get("phase1_a"),
+        "pilot_pct": samples.get("pilot_pct"),
+        "verified": False,
+    }
+    # Neither a pilot signal nor the sign of a current proves active charging.
+    for source, voltage, current, power in (
+        ("evc", "hv_voltage", "hv_current", "dc_w_signed"),
+        ("lbc", "pack_v", "pack_current_a", "lbc_dc_w_signed"),
+    ):
+        if voltage not in samples or current not in samples:
+            continue
+        skew = abs(
+            (
+                datetime.fromisoformat(times[current]) - datetime.fromisoformat(times[voltage])
+            ).total_seconds()
+        )
+        summary[f"{source}_sample_gap_s"] = round(skew, 3)
+        if skew <= 5:
+            checks[power] = round(samples[voltage] * samples[current], 2)
+        else:
+            summary[f"{source}_power_omitted"] = "sample_gap"
+    if "pack_v" in samples and "hv_voltage" in samples:
+        checks["lbc_minus_evc_v"] = round(samples["pack_v"] - samples["hv_voltage"], 3)
+    if "pack_current_a" in samples and "hv_current" in samples:
+        checks["lbc_minus_evc_abs_a"] = round(
+            abs(samples["pack_current_a"]) - abs(samples["hv_current"]), 3
+        )
 
 
 async def run_sweep(

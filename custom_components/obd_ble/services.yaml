@@ -48,6 +48,18 @@ twingo_test:
               value: cells29
             - label: Ricarica AC a 11 bit
               value: charging11
+            - label: Ricarica AC in corso, rete e batteria a 11 e 29 bit
+              value: charging29
+    station_power_w:
+      name: Potenza AC misurata alla presa in watt (facoltativa)
+      description: Solo per le prove di ricarica. Inserire la potenza istantanea effettiva, ad esempio 2300 per 2,3 kW. Lasciare vuoto se si conosce solo il limite.
+      selector:
+        number:
+          min: 0
+          max: 25000
+          step: 1
+          unit_of_measurement: W
+          mode: box
     dashboard_soc:
       name: SOC sul quadro (facoltativo)
       selector:

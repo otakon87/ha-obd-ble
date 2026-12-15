@@ -1,6 +1,6 @@
 # Twingo III Electric 22 kWh · perché provare due profili Zoe
 
-**14 dicembre 2026 · Esperimento 0.3.1a5**
+**Versione sperimentale 0.3.1a6**
 
 La prova fisica con Veepeak e 0.3.1a4 ha ottenuto sette risposte dalla LBC della Twingo sugli indirizzi Zoe Ph2. Si possono quindi confrontare le sorgenti a 11 e 29 bit sulla stessa vettura. Il comportamento del caricatore BCB resta da verificare separatamente durante una ricarica già in corso. Consultare la [guida operativa](TWINGO_TEST.md).
 
@@ -37,8 +37,8 @@ La 0.3.1a5 usa solo le [prime sei tensioni](https://github.com/pjpetrov/zoeweb/b
 
 | Richieste | Quantità | Conversione | Riscontro fisico |
 |---|---:|---|---|
-| 229021–229026 | 6 | U16 / 1024 V | solo 229021 |
-| 229131–229134 | 4 | U16 / 16 − 40 °C | solo 229131 |
+| 229021–229026 | 6 | U16 / 1024 V | risposte per tutte e sei nella 0.3.1a5 |
+| 229131–229134 | 4 | U16 / 16 − 40 °C | risposte per tutte e quattro nella 0.3.1a5 |
 | 229009 e 229007 | 2 | U16 / 1024 V | entrambe le risposte osservate |
 | 222002 e 229002 | 2 | rispettivamente U16 / 50 e U16 / 100 % | entrambe le risposte osservate |
 
@@ -57,9 +57,22 @@ Sette riferimenti a 11 bit comprendono anche tensione e corrente EVC. La [scheda
 
 La stessa richiesta 222001 all'EVC ha un altro significato. La riproduzione controlla anche TX e RX. La [potenza DC in CanZE](https://github.com/fesch/CanZE/blob/2b750d60c1f494d9ec7144f4fdd03afa6e1f8418/app/src/main/java/lu/fisch/canze/actors/Fields.java#L285-L307) deriva da tensione e corrente. La prova conserva il prodotto in watt con il suo segno. Verificare il verso della corrente sulla Twingo. La misura AC include perdite e utenze. Il duty cycle indica una condizione del segnale pilota. Nessuna di queste misure da sola certifica la potenza massima della colonnina. Il limite accettabile dalla batteria è un'altra grandezza, candidata 229018 per LBC Ph2.
 
+## Prima acquisizione combinata · charging29
+
+Il nuovo piano conserva la stessa lista di quattro parametri BCB di `charging11` e aggiunge due richieste in sola lettura alle sorgenti già documentate.
+
+| TX → RX | Richiesta | Decodifica sperimentale | Fonte |
+|---|---|---|---|
+| 792 → 793 | 22500D | Presenza rete, accettati solo payload di un byte pari a 0 o 1. Valori con bit aggiuntivi restano nel registro. | [Twingo III Ph2, BCB](https://github.com/pjpetrov/zoeweb/blob/eb8bc28af89d30a285ec74c530c96730182431e7/assets/Twingo_3_Ph2/BCB-OBC_Fields.csv#L118) |
+| 18DADBF1 → 18DAF1DB | 22900D | Corrente batteria istantanea LBC, (U32 − 48000) / 40 A, quattro byte big-endian. Intervallo di plausibilità scelto da −500 a +500 A. | [Zoe Ph2, LBC](https://github.com/pjpetrov/zoeweb/blob/eb8bc28af89d30a285ec74c530c96730182431e7/assets/ZOE_Ph2/LBC_Fields.csv#L75) |
+
+L'ordine EVC è 222002, 223203, 223451, 223204, 223206. Le risposte note intervallano le due richieste elettriche ancora da verificare. Seguono le quattro letture BCB della tabella precedente, poi 22500D. La LBC viene interrogata per 229002, 229003, 229005 e infine 22900D. La risposta positiva attesa per la corrente occupa sette byte ISO-TP, compresi servizio e identificatore. L'implementazione non interroga il quadro strumenti o il PEB in questo piano.
+
+Il BCB misura il lato rete e le altre due fonti riportano grandezze lato batteria. Le letture non sono simultanee. La corrente LBC è un'ipotesi ricavata da un altro modello e il verso dei due segnali potrebbe differire. Il confronto esterno richiede la potenza attiva effettiva nella stessa finestra temporale. Non usare il segnale di presenza rete, il segno delle correnti o il valore pilota come unico indicatore dello stato di carica.
+
 ## Storico e verifiche ancora aperte
 
-La [schermata CanZE](https://github.com/fesch/CanZE/blob/2b750d60c1f494d9ec7144f4fdd03afa6e1f8418/app/src/main/java/lu/fisch/canze/activities/ChargingHistActivity.java#L48-L71) distingue le sessioni storiche dai contatori cumulativi. Sono candidati futuri i gruppi EVC 2233D4–2233D9 e i [contatori LBC Ph2](https://github.com/pjpetrov/zoeweb/blob/eb8bc28af89d30a285ec74c530c96730182431e7/assets/ZOE_Ph2/LBC_Fields.csv#L881-L916) 229210 e 229215 per le cariche complete e parziali, 229243 e 229247 per le energie caricate e recuperate. La 0.3.1a5 non interroga lo storico.
+La [schermata CanZE](https://github.com/fesch/CanZE/blob/2b750d60c1f494d9ec7144f4fdd03afa6e1f8418/app/src/main/java/lu/fisch/canze/activities/ChargingHistActivity.java#L48-L71) distingue le sessioni storiche dai contatori cumulativi. Sono candidati futuri i gruppi EVC 2233D4–2233D9 e i [contatori LBC Ph2](https://github.com/pjpetrov/zoeweb/blob/eb8bc28af89d30a285ec74c530c96730182431e7/assets/ZOE_Ph2/LBC_Fields.csv#L881-L916) 229210 e 229215 per le cariche complete e parziali, 229243 e 229247 per le energie caricate e recuperate. La 0.3.1a6 non interroga lo storico.
 
 ## Riscontro sui due PDF di ForumElettrico
 

@@ -65,6 +65,7 @@ class Adapter:
         self.is_connected = False
         self.commands = []
         self.replies = dict(self.replies)
+        self.replies.update({"22500D": "7930462500D01", "22900D": "18DAF1DB0762900D0000B98C"})
         for i in range(2, 7):
             self.replies[f"22902{i}"] = f"18DAF1DB0562902{i}{0x0EFC + i:04X}"
         for i in range(2, 5):
@@ -121,7 +122,7 @@ async def run(folder, probe="none", model=VEEPEAK):
     hass.config.skip_pip = True
     address = ":".join(["00"] * 6)
     adapter = Adapter(model)
-    if probe == "charging11":
+    if probe in ("charging11", "charging29"):
         adapter.replies = dict(adapter.replies, **{"222001": "793056220010E10"})
     with (
         patch(
@@ -167,6 +168,7 @@ async def run(folder, probe="none", model=VEEPEAK):
             "stationary",
             "extended",
             "dashboard_soc",
+            "station_power_w",
             "probe",
             "reconnect",
             "dashboard_range",
@@ -187,6 +189,7 @@ async def run(folder, probe="none", model=VEEPEAK):
                 "extended": probe == "none",
                 "probe": probe,
                 "dashboard_soc": 62,
+                **({"station_power_w": 6100} if probe in ("charging11", "charging29") else {}),
                 "dashboard_range": 140,
                 "dashboard_odometer": 12345,
             },
@@ -211,13 +214,26 @@ async def run(folder, probe="none", model=VEEPEAK):
             assert response["protocol"] == "restored"
             assert response["comparison"]["soc_29"]["delta"] == -2
             assert len(response["reads"]) == {"battery29": 12, "quick29": 9, "cells29": 14}[probe]
-        if probe == "charging11":
+        if probe in ("charging11", "charging29"):
             assert response["probe_values"]["mains_w"] == 6000
-            assert len(response["reads"]) == 11
+            assert len(response["reads"]) == (11 if probe == "charging11" else 14)
+            assert response["comparison"]["mains_w"]["delta"] == -100
+            assert response["checks"]["dc_w_signed"] == -5000
+            assert response["charging"]["mains_type"] == "ac_single"
         result = await diagnostics.async_get_config_entry_diagnostics(hass, entry)
         assert result["last_test"]["probe_values"] == response["probe_values"]
         if probe == "charging11":
             assert result["last_valid"].keys().isdisjoint(response["probe_values"])
+        elif probe == "charging29":
+            assert response["protocol"] == "restored"
+            assert response["checks"]["lbc_dc_w_signed"] == -5000
+            assert result["vehicle"]["charging"] == response["charging"]
+            assert result["last_valid"] == response["values"] | {
+                "soc_29": 60,
+                "soh_29": 90,
+                "pack_v": 400,
+            }
+            assert result["last_valid"].keys().isdisjoint(response["diagnostic_timestamps"])
         else:
             assert result["last_valid"] == response["values"] | response["probe_values"] | {
                 "spread_mv": 7.812
@@ -264,7 +280,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--probe",
-        choices=("none", "adapter", "battery29", "charging11", "cells29", "quick29"),
+        choices=("none", "adapter", "battery29", "charging11", "charging29", "cells29", "quick29"),
         default="none",
     )
     parser.add_argument("--model", choices=(VEEPEAK, VGATE), default=VEEPEAK)

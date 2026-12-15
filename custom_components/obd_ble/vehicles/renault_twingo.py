@@ -449,12 +449,50 @@ CHARGING11 = (
         80,
     ),
 )
+# Only read while the user observes AC charging. These two hypotheses stay
+# in the diagnostic report until they are checked against real measurements.
+GRID_PRESENT = _signal(
+    "mains_present",
+    "Presenza tensione di rete",
+    BCB,
+    "22500D",
+    1,
+    lambda p: p[0],
+    "",
+    None,
+    0,
+    1,
+    precision=0,
+)
+PACK_CURRENT = _signal(
+    "pack_current_a",
+    "Corrente istantanea LBC",
+    LBC29,
+    "22900D",
+    4,
+    lambda p: (u32(p) - 48000) / 40,
+    "A",
+    None,
+    -500,
+    500,
+    precision=3,
+)
+# Both the battery and the charger use previously observed routes or
+# explicit, read-only candidates. No extra TDB or PEB header changes.
+CHARGING29 = (
+    *CHARGING11,
+    GRID_PRESENT,
+    *(p for p in BATTERY29 if p.key in {"soc_29", "soh_29", "pack_v"}),
+    PACK_CURRENT,
+)
+CHARGING_PROBES = frozenset({"charging11", "charging29"})
 PROBES = {
     "none": (),
     "battery29": BATTERY29,
     "quick29": BATTERY29,
     "cells29": CELLS29,
     "charging11": CHARGING11,
+    "charging29": CHARGING29,
 }
 
 
@@ -463,6 +501,12 @@ def plan(extended: bool, probe: str) -> tuple[PidDefinition, ...]:
         return STANDARD + CANDIDATES if extended else STANDARD
     if extended or probe not in PROBES:
         raise ValueError("Scegli una sola prova")
+    if probe == "charging29":
+        # Start with a known EVC reply. Interleave known references so a
+        # single unsupported EVC measurement need not hide the BCB results.
+        evc = {p.key: p for p in STANDARD + CANDIDATES if p.tx_header == EVC[0]}
+        order = ("soc", "hv_voltage", "range", "hv_current", "soh")
+        return tuple(evc[key] for key in order) + CHARGING29
     keys = {"odometer", "range", "soh", "soc", "peb_voltage"}
     if probe == "cells29":
         keys = {"soc"}

@@ -511,3 +511,131 @@ async def test_cells_reject_contradictory_later_cell(rig):
         "temp_3_c",
         "temp_4_c",
     }
+
+
+@pytest.mark.parametrize(("code", "label"), [(1, "ac_single"), (2, "ac_three")])
+async def test_charging29_routes_and_current_sign(rig, code, label):
+    from custom_components.obd_ble.twingo import _fresh_samples
+    from scripts.twingo_replay import decode_report
+
+    adapter, run = rig
+    adapter.replies["222001"] = "793056220010E10"
+    adapter.replies["225017"] = f"79304625017{code:02X}"
+    # A positive 12.5 A on the LBC must not be changed to match the EVC sign.
+    adapter.replies["22900D"] = "18DAF1DB0762900D0000BD74"
+    report = await run(probe="charging29")
+    assert report["status"] == "ok" and report["protocol"] == "restored"
+    assert report["disconnect"] == "ok"
+    assert [r["request"] for r in report["reads"]] == [
+        "222002",
+        "223203",
+        "223451",
+        "223204",
+        "223206",
+        "22504A",
+        "225017",
+        "225026",
+        "222001",
+        "22500D",
+        "229002",
+        "229003",
+        "229005",
+        "22900D",
+    ]
+    assert [cmd for cmd in adapter.commands if cmd.startswith("ATCRA")] == [
+        "ATCRA7EC",
+        "ATCRA793",
+        "ATCRA18DAF1DB",
+    ]
+    assert adapter.commands[-1] == "ATSP6"
+    assert report["charging"]["mains_type"] == label
+    assert report["charging"]["mains_present"] == 1
+    assert report["charging"]["phase1_a"] == 25
+    assert report["checks"]["dc_w_signed"] == -5000
+    assert report["checks"]["lbc_dc_w_signed"] == 5000
+    assert report["checks"]["lbc_minus_evc_abs_a"] == 0
+    assert report["checks"]["lbc_minus_evc_v"] == 0
+    assert report["checks"]["soh_delta_pp"] == 0
+    assert report["checks"]["soc_delta_pp"] == 0
+    assert _fresh_samples(report) == report["values"] | {"soc_29": 60, "soh_29": 90, "pack_v": 400}
+    assert set(report["diagnostic_timestamps"]) == {
+        "mains_type",
+        "mains_w",
+        "mains_present",
+        "phase1_a",
+        "pilot_pct",
+        "pack_current_a",
+    }
+    assert decode_report(report)["valori"] == report["values"] | report["probe_values"]
+    assert report["not_attempted"] == []
+    adapter.disconnect.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("cmd", "reply", "absent"),
+    [
+        ("22900D", "18DAF1DB0762900DFFFFFFFF", "pack_current_a"),
+        ("22900D", "18DAF1DB0562900DBB80", "pack_current_a"),
+        ("22900D", "18DAF1DB037F2231", "pack_current_a"),
+        ("22500D", "7930462500DFF", "mains_present"),
+        ("22504A", "7930562504AFFFF", "mains_w"),
+        ("22504A", "NO DATA", "mains_w"),
+        ("223204", "NO DATA", "hv_current"),
+        ("223203", "NO DATA", "hv_voltage"),
+    ],
+)
+async def test_charging29_only_local_pairs(rig, cmd, reply, absent):
+    adapter, run = rig
+    adapter.replies["222001"] = "793056220010E10"
+    adapter.replies[cmd] = reply
+    r = await run(probe="charging29")
+    assert r["status"] == "partial"
+    assert r["protocol"] == "restored" and r["disconnect"] == "ok"
+    assert absent not in r["values"] | r["probe_values"]
+    assert absent not in r["timestamps"] | r["diagnostic_timestamps"]
+    assert ("dc_w_signed" in r["checks"]) == (not absent.startswith("hv_"))
+    assert ("lbc_dc_w_signed" in r["checks"]) == (absent != "pack_current_a")
+    if cmd == "22504A" and reply == "NO DATA":
+        assert r["charging"]["mains_w"] is None
+        assert set(r["not_attempted"]) == {"225017", "225026", "222001", "22500D"}
+
+
+async def test_charging29_no_power_when_samples_too_far_apart(rig):
+    adapter, run = rig
+    adapter.replies["222001"] = "793056220010E10"
+    r = await run(probe="charging29")
+    r["timestamps"]["hv_current"] = "2024-01-01T10:00:00+00:00"
+    r["timestamps"]["hv_voltage"] = "2024-01-01T10:00:06+00:00"
+    r["diagnostic_timestamps"]["pack_current_a"] = "2024-01-01T10:00:07+00:00"
+    r["timestamps"]["pack_v"] = "2024-01-01T10:00:00+00:00"
+    sweep._evaluate_probe(r)
+    assert "dc_w_signed" not in r["checks"]
+    assert "lbc_dc_w_signed" not in r["checks"]
+    assert r["charging"]["evc_power_omitted"] == r["charging"]["lbc_power_omitted"] == "sample_gap"
+
+
+@pytest.mark.parametrize("cut", ["22504A", "229005"])
+async def test_charging29_stop_when_jk_stalls(rig, cut):
+    adapter, run = rig
+    adapter.replies["222001"] = "793056220010E10"
+    report = await run(probe="charging29", healthy=lambda: cut not in adapter.commands)
+    assert report["status"] == "bms_stop"
+    assert adapter.commands[-1] == cut and report["disconnect"] == "ok"
+    assert "lbc_dc_w_signed" not in report["checks"]
+    adapter.disconnect.assert_awaited_once()
+
+
+async def test_charging29_zero_power_is_not_missing(rig):
+    adapter, run = rig
+    adapter.replies.update(
+        {
+            "222001": "793056220010C80",
+            "22504A": "7930562504A4E20",
+            "22900D": "18DAF1DB0762900D0000BB80",
+            "223204": "7EC056232048000",
+        }
+    )
+    report = await run(probe="charging29")
+    assert report["charging"]["mains_w"] == 0
+    assert report["checks"]["dc_w_signed"] == report["checks"]["lbc_dc_w_signed"] == 0
+    assert report["charging"]["verified"] is False

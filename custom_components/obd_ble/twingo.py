@@ -21,7 +21,7 @@ from homeassistant.util import dt as dt_util
 from .const import CONF_ADAPTER, CONF_PROFILE, DOMAIN
 from .elm.adapters import AUTO
 from .elm.transport import BleSerialTransport
-from .vehicles.renault_twingo import PROBES, SPREAD, TWINGO
+from .vehicles.renault_twingo import CHARGING_PROBES, PROBES, SPREAD, TWINGO
 from .vehicles.twingo_sweep import run_sweep
 
 SERVICE = "twingo_test"
@@ -115,6 +115,13 @@ def register_test(hass: HomeAssistant) -> None:
             raise ServiceValidationError(
                 "Disattiva la prova estesa per selezionare una prova mirata."
             )
+        reference = call.data.get("station_power_w")
+        if reference is not None and (
+            call.data["probe"] not in CHARGING_PROBES or not isfinite(reference)
+        ):
+            raise ServiceValidationError(
+                "La potenza misurata alla presa è ammessa solo per una prova di ricarica."
+            )
         coordinator = entry.runtime_data
 
         sensor_id = call.data["bms_sensor"]
@@ -193,6 +200,13 @@ def register_test(hass: HomeAssistant) -> None:
             if report.get("probe") == "adapter"
             else _compare(report["values"] | report.get("probe_values", {}), call.data)
         )
+        if reference is not None and "charging" in report:
+            measured = report["charging"]["mains_w"]
+            report["comparison"]["mains_w"] = {
+                "station_w": reference,
+                "measured": measured,
+                "delta": round(measured - reference, 2) if measured is not None else None,
+            }
         after = hass.states.get(sensor_id)
         report["bms"] = {
             "max_age_s": BMS_MAX_AGE,
@@ -214,6 +228,8 @@ def register_test(hass: HomeAssistant) -> None:
                         "values",
                         "timestamps",
                         "probe_values",
+                        "diagnostic_timestamps",
+                        "charging",
                         "checks",
                         "comparison",
                         "not_attempted",
@@ -249,6 +265,9 @@ def register_test(hass: HomeAssistant) -> None:
                 vol.Optional("extended", default=False): bool,
                 vol.Optional("probe", default="none"): vol.In((*PROBES, "adapter")),
                 vol.Optional("reconnect", default=False): bool,
+                vol.Optional("station_power_w"): vol.All(
+                    vol.Coerce(float), vol.Range(min=0, max=25000)
+                ),
                 vol.Optional("dashboard_soc"): vol.All(
                     vol.Coerce(float), vol.Range(min=0, max=100)
                 ),

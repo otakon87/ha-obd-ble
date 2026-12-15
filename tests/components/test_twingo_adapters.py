@@ -57,11 +57,11 @@ async def run(*adapters, model=AUTO, probe="adapter", retry=None, healthy=lambda
 @pytest.mark.parametrize("model", [VEEPEAK, VGATE])
 @pytest.mark.parametrize("manual", [True, False])
 @pytest.mark.parametrize(
-    "probe", ["adapter", "none", "battery29", "charging11", "cells29", "quick29"]
+    "probe", ["adapter", "none", "battery29", "charging11", "charging29", "cells29", "quick29"]
 )
 async def test_two_models(model, manual, probe):
     dev = Adapter(model)
-    if probe == "charging11":
+    if probe in ("charging11", "charging29"):
         dev.replies["222001"] = "793056220010E10"
     dev.services.insert(
         0, SimpleNamespace(uuid="unknown", characteristics=dev.services[0].characteristics)
@@ -524,4 +524,59 @@ async def test_lbc_samples_never_mix_sweeps(hass):
             assert state(key).attributes["sampled_at"] == full["timestamps"][key]
         assert float(state("spread_mv").state) == full["checks"]["spread_mv"]
         assert radio.call_count == 2
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_charging_reference_never_fills_missing_power(hass):
+    import voluptuous as vol
+
+    entry = await setup(hass)
+    hass.states.async_set("sensor.jk", "5")
+    adapter = Adapter()
+    adapter.replies["22504A"] = "NO DATA"
+
+    async def invoke(probe, power, extended=False):
+        return await hass.services.async_call(
+            "obd_ble",
+            "twingo_test",
+            {
+                "config_entry_id": entry.entry_id,
+                "bms_sensor": "sensor.jk",
+                "stationary": True,
+                "extended": extended,
+                "station_power_w": power,
+                "probe": probe,
+            },
+            blocking=True,
+            return_response=True,
+        )
+
+    with (
+        patch.object(twingo, "_slot_state", return_value="free"),
+        patch(
+            "custom_components.obd_ble.twingo.bluetooth.async_ble_device_from_address",
+            return_value=object(),
+        ),
+        patch("bleak.BleakClient", return_value=adapter) as radio,
+    ):
+        for invalid in (-1, float("nan"), 25001, float("inf")):
+            with pytest.raises((vol.Invalid, ServiceValidationError)):
+                await invoke("charging29", invalid)
+        with pytest.raises(ServiceValidationError):
+            await invoke("battery29", 2200)
+        with pytest.raises(ServiceValidationError):
+            await invoke("charging29", 2200, True)
+        radio.assert_not_called()
+        result = await invoke("charging29", 2200)
+        assert result["comparison"]["mains_w"] == {
+            "station_w": 2200,
+            "measured": None,
+            "delta": None,
+        }
+        diag = await diagnostics.async_get_config_entry_diagnostics(hass, entry)
+        assert diag["vehicle"]["charging"]["mains_w"] is None
+        assert "mains_w" not in diag["last_valid"]
+        assert "pack_current_a" not in diag["last_valid"]
+        assert diag["last_valid"]["soh_29"] == 90
+        radio.assert_called_once()
     assert await hass.config_entries.async_unload(entry.entry_id)
