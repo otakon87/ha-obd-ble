@@ -1,18 +1,39 @@
-# Twingo III Electric 22 kWh · prova locale 0.3.1a6
+# Twingo III Electric 22 kWh · prova locale 0.3.1a7
 
-**Versione sperimentale in sola lettura.** La 0.3.1a5 ha già la prova manuale `charging11`. La 0.3.1a6 aggiunge `charging29`, per confrontare i dati del caricatore di bordo (BCB), della centralina veicolo (EVC) e del controller batteria (LBC) durante una sola connessione. Entrambe le prove di ricarica attendono il primo riscontro sulla vettura. Nessuna azione automatica al collegamento della presa.
+**Versione sperimentale in sola lettura.** La 0.3.1a7 consente una singola lettura manuale a quadro spento soltanto durante una ricarica AC confermata, con controllo della potenza istantanea della wallbox. La 0.3.1a5 ha già la prova manuale `charging11`. La 0.3.1a6 aggiunge `charging29`, per confrontare i dati del caricatore di bordo (BCB), della centralina veicolo (EVC) e del controller batteria (LBC) durante una sola connessione. Entrambe le prove di ricarica attendono il primo riscontro sulla vettura. Nessuna azione automatica al collegamento della presa.
 
-## Aggiornamento dalla 0.3.1a5
+## Aggiornamento dalla 0.3.1a6
 
-Salvare la diagnostica precedente e la cartella di backup fuori da `custom_components`. Sostituire `custom_components/obd_ble` con quella della 0.3.1a6 e riavviare solo Home Assistant Core. **Mantenere la voce Twingo esistente**. Le 35 entità mantengono le proprie chiavi. Lasciare riprendere la trasmissione del JK BMS prima di iniziare. Non serve modificare ESPHome. Per tornare alla 0.3.1a5 ripristinare la cartella precedente e riavviare Core.
+Salvare la diagnostica precedente e la cartella di backup fuori da `custom_components`. Sostituire `custom_components/obd_ble` con quella della 0.3.1a7 e riavviare solo Home Assistant Core. **Mantenere la voce Twingo esistente**. Le 35 entità mantengono le proprie chiavi. Lasciare riprendere la trasmissione del JK BMS prima di iniziare. Non serve modificare ESPHome. Per tornare alla 0.3.1a6 ripristinare la cartella precedente e riavviare Core.
 
 ## Prima prova di ricarica
 
 1. Usare l'adattatore già collaudato. Per un adattatore nuovo fare prima la verifica dedicata in una sessione separata. Chiudere le altre applicazioni OBD.
-2. Attendere una normale ricarica AC già attiva e possibilmente stabile. Auto ferma in P, freno di stazionamento inserito e quadro acceso. Se queste condizioni non sono compatibili con la ricarica della vettura, rimandare la prova. Non alterare la sessione per ottenere una lettura.
-3. Controllare che il sensore numerico JK si aggiorni regolarmente da almeno un minuto e che lo slot del proxy sia libero. Annotare SOC, autonomia e, se disponibile, la potenza istantanea misurata dalla wallbox o sulla linea dedicata. Usare watt, ad esempio 2300 per 2,3 kW. Lasciare il campo vuoto quando si conoscono solo la potenza nominale, il limite in ampere, l'energia in kWh o il consumo totale della casa.
-4. In **Strumenti → Azioni** scegliere **Prova Twingo Electric**. Selezionare la voce Twingo, il sensore JK e **Ricarica AC in corso, rete e batteria a 11 e 29 bit** (`charging29`). Confermare la condizione stazionaria e lasciare prova estesa e riconnessione disattivate. Se è installata ancora la 0.3.1a5 usare solo `charging11` e annotare separatamente il riferimento della presa.
-5. Eseguire una volta. Salvare la risposta, verificare la disconnessione, il ripristino del protocollo dopo il passaggio a 29 bit, lo slot e il JK per almeno due minuti. In caso di problemi non lanciare una seconda prova. Nessun comando avvia, interrompe o regola la carica.
+2. Attendere una normale ricarica AC già attiva. Lasciare la Twingo ferma in P con freno di stazionamento inserito. Il quadro può restare spento e le porte chiuse. Non avviare o modificare la ricarica per il test.
+3. Controllare che il sensore numerico JK si aggiorni regolarmente da almeno un minuto e che lo slot BLE sia libero. Per la prova a quadro spento controllare anche la wallbox. Deve indicare ricarica attiva e potenza positiva. Identificare un sensore dedicato alla potenza istantanea erogata in W o kW. Sono esclusi il limite in ampere, l'energia cumulata, l'assorbimento domestico e le medie mobili.
+4. In **Strumenti → Azioni** scegliere **Prova Twingo Electric**. Selezionare la voce Twingo, il sensore JK e **Ricarica AC in corso, rete e batteria a 11 e 29 bit** (`charging29`). Disattivare prova estesa e riconnessione. Usare una sola delle due conferme sotto descritte. I dati del quadro sono facoltativi.
+5. Eseguire una volta. Salvare la risposta, verificare la disconnessione, il ripristino del protocollo se c'è stato il passaggio a 29 bit, lo slot e il JK per almeno due minuti. In caso di problemi non lanciare una seconda prova. Nessun comando avvia, interrompe o regola la carica.
+
+### Conferme alternative
+
+- **Quadro spento durante la ricarica AC** — selezionare solo `parked_charging` e indicare il sensore `station_power_sensor`. Omettere il valore manuale `station_power_w`. Lo slot deve risultare libero. La potenza deve restare positiva, entro 25 kW e aggiornata entro 20 s. Il campione iniziale viene usato come riferimento. Lo stato di ricarica e la posizione P sono confermati dalla persona che lancia la prova. Il solo dato di potenza non accerta queste condizioni.
+- **Quadro acceso** — conservare la conferma `stationary`. Omettere il sensore wallbox. Nelle prove di ricarica è possibile indicare la potenza realmente misurata in watt in `station_power_w`. Le altre prove richiedono sempre il quadro acceso. Con la 0.3.1a6 e precedenti è disponibile soltanto questa conferma.
+
+Esempio per la sola ricarica a quadro spento. Sostituire gli identificatori di esempio e confermare solo se le condizioni sono effettive.
+
+```yaml
+action: obd_ble.twingo_test
+data:
+  config_entry_id: ID_DELLA_VOCE_TWINGO
+  bms_sensor: sensor.tempo_di_funzionamento_jk
+  station_power_sensor: sensor.potenza_istantanea_wallbox
+  parked_charging: true
+  probe: charging29
+  extended: false
+  reconnect: false
+```
+
+La prova a quadro spento interroga per primo il caricatore di bordo. Un silenzio o un rifiuto della prima lettura ferma la prova. Potenza BCB nulla, negativa o non valida, rete assente o tipo di rete incompatibile interrompono le interrogazioni con `charge_unconfirmed`. Il controllo della wallbox usa solo lo stato già disponibile in Home Assistant. Se la potenza non è più valida durante la lettura, `station_stop` interrompe la prova e libera la connessione. Il controllo JK rimane indipendente. Il limite complessivo resta di 14 richieste, con una sola connessione. Nessun monitoraggio periodico del veicolo.
 
 ### Come leggere il risultato della ricarica
 
@@ -21,9 +42,10 @@ Salvare la diagnostica precedente e la cartella di backup fuori da `custom_compo
 | `charging.mains_w`, `charging.mains_type` | Potenza attiva di rete in W e tipo di alimentazione segnalato dal BCB. `ac_single` indica monofase, `ac_three` trifase. |
 | `charging.phase1_a`, `charging.pilot_pct` | Corrente efficace della sola fase 1 e duty cycle del pilota. Non moltiplicare per tre né dedurre la potenza assorbita dal duty cycle. |
 | `charging.mains_present` | Indicazione sperimentale della presenza di tensione di rete, esclusiva di `charging29`. Il segnale non basta a confermare il trasferimento di energia. |
-| `comparison.mains_w` | Solo quando si inserisce `station_power_w`. Lo scarto è il dato BCB meno il riferimento esterno. Senza risposta BCB, misura e scarto restano nulli. |
+| `comparison.mains_w` | Usa il campione iniziale della wallbox oppure il riferimento manuale a quadro acceso. Lo scarto è il dato BCB meno il riferimento esterno. Senza risposta BCB, misura e scarto restano nulli. |
 | `checks.dc_w_signed`, `checks.lbc_dc_w_signed` | Prodotti in watt di tensione e corrente rispettivamente EVC e LBC. Ogni coppia deve provenire dalla stessa centralina nella stessa sessione, entro 5 s. Il secondo prodotto richiede `charging29`. |
 | `checks.lbc_minus_evc_v`, `checks.lbc_minus_evc_abs_a` | Differenze tra le due fonti sulla tensione e sui moduli delle correnti, quando disponibili. Sono campioni sequenziali. Il verso della corrente resta da verificare. |
+| `station_guard` | Solo a quadro spento. Potenza della wallbox iniziale e finale in watt e indicazione di arresto per perdita del riferimento. |
 | `diagnostic_timestamps` | Orari UTC delle misure riservate alla diagnostica. Per le misure esposte in HA usare `timestamps`. |
 
 La soglia di 5 secondi è una scelta prudenziale del software. In caso di superamento, `charging.evc_power_omitted` o `charging.lbc_power_omitted` riporta `sample_gap`. Una misura assente non viene sostituita da zero, da una misura precedente o dal riferimento esterno. Una singola acquisizione non permette di stimare il rendimento della ricarica o i kWh accumulati. I campi BCB e la nuova corrente LBC restano diagnostici.
@@ -61,7 +83,7 @@ Le prove mirate sono alternative. Attendere la verifica dello slot e della conti
 ## Installazione e ripristino
 
 1. Eseguire un backup di Home Assistant. Se è già presente `obd_ble`, salvare la vecchia cartella fuori da `custom_components`. Disabilitare eventuali voci che interrogano lo stesso adattatore. Il dominio è condiviso con il progetto originale.
-2. Estrarre lo ZIP su computer. Anche lo ZIP del branch GitHub va bene. Copiare **solo** la cartella `custom_components/obd_ble` in `/config/custom_components/`. Verificare che il percorso risultante sia `/config/custom_components/obd_ble/manifest.json`, versione `0.3.1a6`. Evitare sovrapposizioni di versioni. Nessun aggiornamento ESPHome o installazione HACS.
+2. Estrarre lo ZIP su computer. Anche lo ZIP del branch GitHub va bene. Copiare **solo** la cartella `custom_components/obd_ble` in `/config/custom_components/`. Verificare che il percorso risultante sia `/config/custom_components/obd_ble/manifest.json`, versione `0.3.1a7`. Evitare sovrapposizioni di versioni. Nessun aggiornamento ESPHome o installazione HACS.
 3. Riavviare Home Assistant Core in una finestra adatta. Durante il riavvio HA interrompe temporaneamente la raccolta degli stati. Attendere la ripresa stabile del JK BMS. Non riavviare il nodo ESP32.
 4. Solo alla prima installazione, in **Impostazioni → Dispositivi e servizi → Aggiungi integrazione** cercare **OBD BLE Vehicle Monitor**, scegliere l’adattatore BLE e inserire il nome Twingo. Selezionare espressamente **Renault Twingo III Electric 22 kWh (sperimentale, solo test manuale)**. Gli altri profili si connettono automaticamente.
 5. Con la Twingo non partono scansioni dedicate, connessioni, polling o letture VIN alla configurazione, alla ricezione degli annunci o al riavvio. Le 35 entità inizialmente sconosciute sono normali. L'azione amministrativa è l'unico avvio previsto. Non usare il REPL, il banco generico o un'automazione periodica.
@@ -71,8 +93,8 @@ Le prove mirate sono alternative. Attendere la verifica dello slot e della conti
 
 - Prima di accendere il quadro, individuare un sensore **numerico del JK BMS** che invia dati ogni pochi secondi, preferibilmente il tempo di funzionamento totale, se disponibile. Verificare per almeno un minuto che la cadenza sia regolare. Usare `last_reported`, che include anche valori invariati. Evitare stati ripristinati o sensori lenti. L'integrazione controlla il sensore scelto, non può accertare da sola che appartenga al JK.
 - Controllare che lo slot del proxy sia libero e che altre app non usino lo stesso adattatore. Lasciare invariate la scansione passiva e le connessioni del nodo. Un annuncio BLE con FFF0 o 18F0 non prova la connettività GATT. Home Assistant sceglie il percorso BLE tra quelli disponibili.
-- Auto ferma in P, freno di stazionamento inserito, quadro acceso, nessuna manovra. Annotare ora, SOC, autonomia, chilometraggio e stato di ricarica visibili. Non usare su strada né per provare a risvegliare il veicolo.
-- In **Strumenti → Azioni** (oppure **Strumenti per sviluppatori → Azioni**) scegliere **Prova Twingo Electric** (`obd_ble.twingo_test`). Selezionare la voce Twingo e il sensore numerico JK. Compilare i tre riferimenti facoltativi del quadro, lasciando vuoti quelli non visibili. Confermare la condizione stazionaria soltanto mentre è vera.
+- Auto ferma in P, freno di stazionamento inserito, nessuna manovra. Quadro acceso salvo la specifica prova di ricarica a quadro spento descritta sopra. Annotare ora, SOC, autonomia, chilometraggio e stato di ricarica visibili. Non usare su strada né per provare a risvegliare il veicolo.
+- In **Strumenti → Azioni** (oppure **Strumenti per sviluppatori → Azioni**) scegliere **Prova Twingo Electric** (`obd_ble.twingo_test`). Selezionare la voce Twingo e il sensore numerico JK. Compilare i tre riferimenti facoltativi del quadro, lasciando vuoti quelli non visibili. Confermare solo la condizione effettiva del quadro e della vettura.
 - Solo se la prova mirata è impostata su **Nessuna**, per una singola acquisizione estesa selezionare **Includi anche corrente, temperature e SOC utente LBC** ed eseguire una volta. Si fanno al massimo 14 richieste. Se l'opzione è disattivata si fanno al massimo 8 richieste, con autonomia, SOH e il candidato SOC EVC. Non serve fare entrambe le prove.
 - Conservare la risposta dell'azione. La diagnostica scaricabile dalla voce dell'integrazione include l'ultima prova in memoria, sovrascritta alla successiva e persa al riavvio. Salvare prima di riavviare. Non rendere pubblici i file. Contengono orari, distanze e dati dell'auto. Verificare anche i metadati aggiunti da HA prima di condividerli.
 - Controllare subito `disconnect`, disponibilità dello slot e andamento del JK per almeno due minuti. In caso di interruzioni, anomalie del veicolo o rilascio incerto, non riprovare. Attendere l'arresto della sessione, scollegare fisicamente l’adattatore se necessario e verificare il recupero del JK. Una volta spento il quadro, osservare il normale ritorno a riposo senza inviare altre interrogazioni. Il silenzio della radio non certifica il sonno delle ECU.
@@ -148,6 +170,10 @@ Il codice originale e le nuove implementazioni restano sotto la licenza MIT incl
 
 ## Rapporto di sviluppo e riproduzione
 
+### Risultati 0.3.1a7
+
+Base `010f2e0`. Prove offline di entrambe le conferme su Veepeak e Vgate simulati, con controllo della disponibilità BLE e dei campioni del JK e della wallbox. Testati anche potenza assente o scaduta, assenza di risposta alla prima lettura, rete assente e interruzione durante la fase a 29 bit. Il percorso a quadro spento richiede verifica fisica sulla vettura.
+
 ### Risultati 0.3.1a6
 
 Base `b91ee23`. Superati 273 test su Python 3.13, con sei avvisi di deprecazione del banco Bluetooth. Ruff e compilazione controllati. Simulate sette modalità per Veepeak e Vgate su Core 2026.12.2, Python 3.14. Per la ricarica sono state simulate risposte monofase e trifase, correnti di segno opposto, potenza nulla e mancante, rifiuto di un identificatore, dati non plausibili, campioni distanti e arresto per JK. Nessun log privato nel pacchetto. Nessuna prova fisica di ricarica o del Vgate.
@@ -187,7 +213,7 @@ python3.13 -m venv .venv
 python3.14 -m venv ../core-twingo
 ../core-twingo/bin/python -m pip install -r requirements_twingo_smoke.txt
 for model in veepeak vgate_icar_pro_2s; do
-    for mode in adapter none battery29 quick29 cells29 charging11 charging29; do
+    for mode in parked adapter none battery29 quick29 cells29 charging11 charging29; do
         ../core-twingo/bin/python -m scripts.twingo_smoke --model "$model" --probe "$mode"
     done
 done

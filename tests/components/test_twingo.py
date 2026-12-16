@@ -5,7 +5,6 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
-import voluptuous as vol
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_ADDRESS
 from homeassistant.exceptions import ServiceValidationError
@@ -55,7 +54,7 @@ async def test_manual_entry_and_bms_guard(hass):
                 return_response=True,
             )
 
-        with pytest.raises(vol.Invalid):
+        with pytest.raises(ServiceValidationError):
             await run(False)
         for state in ("unknown", "unavailable", "nan", "inf"):
             hass.states.async_set(target, state)

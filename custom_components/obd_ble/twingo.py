@@ -59,6 +59,18 @@ def _healthy(hass: HomeAssistant, entity_id: str) -> bool:
     return numeric and 0 <= age <= BMS_MAX_AGE
 
 
+def _station_watts(hass: HomeAssistant, entity_id: str) -> float | None:
+    """Read an existing dedicated AC power sensor. Never request an update."""
+    if not _healthy(hass, entity_id):
+        return None
+    state = hass.states.get(entity_id)
+    factor = {"W": 1, "kW": 1000}.get(state.attributes.get("unit_of_measurement"))
+    if factor is None:
+        return None
+    watts = float(state.state) * factor
+    return watts if 0 < watts <= 25000 else None
+
+
 def _compare(values: dict, data: dict) -> dict:
     """Compare only fresh samples. Never fill missing measurements from the dashboard."""
     comparison = {}
@@ -115,7 +127,32 @@ def register_test(hass: HomeAssistant) -> None:
             raise ServiceValidationError(
                 "Disattiva la prova estesa per selezionare una prova mirata."
             )
+        parked = call.data["parked_charging"]
+        if parked == call.data["stationary"]:
+            raise ServiceValidationError(
+                "Conferma una sola condizione, quadro acceso oppure ricarica a quadro spento."
+            )
+        meter = call.data.get("station_power_sensor")
         reference = call.data.get("station_power_w")
+        if parked:
+            if (
+                call.data["probe"] != "charging29"
+                or call.data["reconnect"]
+                or not meter
+                or meter == call.data["bms_sensor"]
+                or reference is not None
+            ):
+                raise ServiceValidationError(
+                    "A quadro spento seleziona charging29 e un sensore di potenza della wallbox "
+                    "distinto dal JK. Disattiva la riconnessione e ometti la potenza manuale."
+                )
+            reference = _station_watts(hass, meter)
+            if reference is None:
+                raise ServiceValidationError(
+                    "Serve potenza AC positiva della wallbox in W o kW aggiornata entro 20 s."
+                )
+        elif meter:
+            raise ServiceValidationError("Il sensore wallbox richiede la prova a quadro spento.")
         if reference is not None and (
             call.data["probe"] not in CHARGING_PROBES or not isfinite(reference)
         ):
@@ -126,12 +163,19 @@ def register_test(hass: HomeAssistant) -> None:
 
         sensor_id = call.data["bms_sensor"]
 
+        station_stopped = False
+
         def healthy() -> bool:
-            return (
-                entry.state is ConfigEntryState.LOADED
-                and entry.runtime_data is coordinator
-                and _healthy(hass, sensor_id)
-            )
+            nonlocal station_stopped
+            if (
+                entry.state is not ConfigEntryState.LOADED
+                or entry.runtime_data is not coordinator
+                or not _healthy(hass, sensor_id)
+            ):
+                return False
+            if parked and _station_watts(hass, meter) is None:
+                station_stopped = True
+            return not station_stopped
 
         if not healthy():
             raise ServiceValidationError("Sensore JK BMS non numerico o fermo da oltre 20 s.")
@@ -143,6 +187,16 @@ def register_test(hass: HomeAssistant) -> None:
                 hass, coordinator.address, connectable=True
             )
 
+        if parked and slot == "unknown":
+            coordinator.last_adapter = {
+                "status": "slot_unknown",
+                "slot_before": slot,
+                "attempts": 0,
+                "selected": model,
+            }
+            raise ServiceValidationError(
+                "A quadro spento è necessario uno slot BLE libero confermato."
+            )
         if slot == "busy" or lookup() is None:
             coordinator.last_adapter = {
                 "status": "slot_busy" if slot == "busy" else "unavailable",
@@ -157,7 +211,9 @@ def register_test(hass: HomeAssistant) -> None:
             )
 
         async def factory():
-            return lookup() if healthy() and _slot_state(coordinator.address) != "busy" else None
+            slot_now = _slot_state(coordinator.address)
+            allowed = slot_now == "free" if parked else slot_now != "busy"
+            return lookup() if healthy() and allowed else None
 
         def retry():
             state = hass.states.get(sensor_id)
@@ -179,6 +235,7 @@ def register_test(hass: HomeAssistant) -> None:
                     healthy=healthy,
                     extended=call.data["extended"],
                     probe=call.data["probe"],
+                    parked_charging=parked,
                 )
                 success = (
                     report.get("status") in ("ok", "partial")
@@ -200,6 +257,18 @@ def register_test(hass: HomeAssistant) -> None:
             if report.get("probe") == "adapter"
             else _compare(report["values"] | report.get("probe_values", {}), call.data)
         )
+        if parked:
+            report["station_guard"] = {
+                "start_w": reference,
+                "end_w": _station_watts(hass, meter),
+                "stopped": station_stopped,
+            }
+            if station_stopped:
+                report["status"] = "station_stop"
+                if report["stage"] == "obd":
+                    report["vehicle"]["status"] = "station_stop"
+                elif report["adapter"]["status"] == "bms_stop":
+                    report["adapter"]["status"] = "station_stop"
         if reference is not None and "charging" in report:
             measured = report["charging"]["mains_w"]
             report["comparison"]["mains_w"] = {
@@ -230,6 +299,8 @@ def register_test(hass: HomeAssistant) -> None:
                         "probe_values",
                         "diagnostic_timestamps",
                         "charging",
+                        "station_guard",
+                        "parked_charging",
                         "checks",
                         "comparison",
                         "not_attempted",
@@ -261,7 +332,9 @@ def register_test(hass: HomeAssistant) -> None:
             {
                 vol.Required("config_entry_id"): str,
                 vol.Required("bms_sensor"): cv.entity_id,
-                vol.Required("stationary"): vol.All(bool, vol.In([True])),
+                vol.Optional("stationary", default=False): bool,
+                vol.Optional("parked_charging", default=False): bool,
+                vol.Optional("station_power_sensor"): cv.entity_id,
                 vol.Optional("extended", default=False): bool,
                 vol.Optional("probe", default="none"): vol.In((*PROBES, "adapter")),
                 vol.Optional("reconnect", default=False): bool,

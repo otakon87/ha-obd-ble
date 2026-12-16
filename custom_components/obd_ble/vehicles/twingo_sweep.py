@@ -192,7 +192,11 @@ async def _read(
             except NegativeResponseError as err:
                 silent = 0
                 row["status"] = f"NRC_{err.nrc:02X}"
-                if err.nrc not in (0x11, 0x12, 0x31):
+                if (report["parked_charging"] and len(report["reads"]) == 1) or err.nrc not in (
+                    0x11,
+                    0x12,
+                    0x31,
+                ):
                     report["status"] = "nrc_stop"
                     return
                 continue
@@ -219,13 +223,22 @@ async def _read(
                     else:
                         report["values"][field.key] = value
                         report["timestamps"][field.key] = _now()
+            if report["parked_charging"] and (tx, rx) == BCB:
+                extra = report["probe_values"]
+                if (
+                    extra.get("mains_w", 0) <= 0
+                    or extra.get("mains_present") == 0
+                    or extra.get("mains_type") in (0, 3)
+                ):
+                    report["status"] = "charge_unconfirmed"
+                    return
             if row["status"] == "ok":
                 accepted.add(number)
     report["status"] = (
         "ok"
         if len(report["values"]) + len(report.get("probe_values", {})) == len(signals)
         else "partial"
-        if report["values"]
+        if report["values"] or report.get("probe_values")
         else "no_values"
     )
 
@@ -305,12 +318,18 @@ async def run_sweep(
     extended: bool,
     healthy: Callable[[], bool],
     probe: str = "none",
+    parked_charging: bool = False,
     retry: Callable[[], bool] | None = None,
 ) -> dict:
     """Always release the client, including on cancellation and setup failure."""
     if probe == "adapter" and extended:
         raise ValueError("Adapter check cannot query a vehicle")
     signals = () if probe == "adapter" else plan(extended, probe)
+    if parked_charging:
+        if probe != "charging29" or retry is not None:
+            raise ValueError("A quadro spento è consentita una sola prova di ricarica")
+        # Ask the charger first. Keep 11-bit EVC before the 29-bit battery.
+        signals = tuple(sorted(signals, key=lambda p: p.tx_header != BCB[0]))
     elm = Elm327(transport)
     session = ObdSession(elm, strict=True)
     report = {
@@ -318,6 +337,7 @@ async def run_sweep(
         "adapter": {"selected": transport.model, "attempts": 0, "identity": None},
         "vehicle": {"attempted": False, "verified": False},
         "extended": extended,
+        "parked_charging": parked_charging,
         "probe": probe,
         "verified": False,
         "values": {},

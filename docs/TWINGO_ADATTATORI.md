@@ -1,6 +1,6 @@
 # Twingo · Veepeak BLE e Vgate iCar Pro 2S
 
-**Versione locale 0.3.1a6** — Il profilo Renault richiede sempre un'azione manuale a veicolo fermo. Nessuna modifica al firmware ESPHome. Non è stato eseguito alcun test fisico con il Vgate.
+**Versione locale 0.3.1a7** — Il profilo Renault richiede sempre un'azione manuale a veicolo fermo. Nessuna modifica al firmware ESPHome. Non è stato eseguito alcun test fisico con il Vgate.
 
 ## Configurazione e sostituzione
 
@@ -41,7 +41,7 @@ Per Veepeak sono ammesse anche direzioni invertite se coerenti con le proprietà
 
 - Un blocco condiviso serializza le prove Twingo. Si usa il dispositivo associato alla voce. Nessuna scansione dedicata, connessione all'avvio o al ritorno di un annuncio, polling in background, comando di risveglio o mantenimento in vita.
 - Il sensore JK deve essere numerico, recente e non ripristinato. La verifica avviene prima del collegamento, prima di ogni scrittura BLE e ogni secondo durante le attese. Con un campione più vecchio di 20 s la prova viene rifiutata o interrotta. Verificare la cadenza normale per un minuto prima di partire.
-- Si consulta la disponibilità riportata da HA per l'ultima sorgente connettibile. `busy` blocca la prova. Con `unknown` verificare lo slot manualmente, è consentito soltanto il tentativo iniziale finché il dato resta sconosciuto. La sorgente scelta da HA può cambiare. Il controllo non riserva lo slot e non esclude un'interruzione breve del JK.
+- Si consulta la disponibilità riportata da HA per l'ultima sorgente connettibile. `busy` blocca la prova. A quadro spento, durante la prova di ricarica si richiede `free` sia prima della prova sia immediatamente prima del collegamento. A quadro acceso con `unknown` verificare lo slot manualmente, è consentito soltanto il tentativo iniziale finché il dato resta sconosciuto. La sorgente scelta da HA può cambiare. Il controllo non riserva lo slot e non esclude un'interruzione breve del JK.
 - Una connessione di norma. Se esplicitamente autorizzato mediante `reconnect`, è possibile un solo secondo tentativo per un errore BLE o di sistema durante la preparazione GATT. Richiede disconnessione confermata, 3 secondi di attesa, almeno un nuovo invio del JK dall'inizio della prova, JK ancora regolare, slot segnalato libero e nuova risoluzione del dispositivo. Nessuna ripetizione dopo timeout, incompatibilità GATT, comandi ELM già inviati o silenzio delle centraline.
 - Scadenze massime di 12 s per connessione, 40 s complessivi e 4 s per la chiusura finale. Il limite di ciascun comando include scrittura e risposta. I tentativi manuali dopo insuccessi consecutivi richiedono attese di 120, 240, 480, poi 960 s al massimo. Una prova riuscita senza silenzi riporta la pausa a 120 s. Il contatore è condiviso in memoria, non avvia da solo una connessione e si azzera al riavvio di Core.
 

@@ -121,6 +121,9 @@ async def run(folder, probe="none", model=VEEPEAK):
     hass.config.components.update({"bluetooth_adapters", "frontend", "http"})
     hass.config.skip_pip = True
     address = ":".join(["00"] * 6)
+    parked = probe == "parked"
+    if parked:
+        probe = "charging29"
     adapter = Adapter(model)
     if probe in ("charging11", "charging29"):
         adapter.replies = dict(adapter.replies, **{"222001": "793056220010E10"})
@@ -130,6 +133,7 @@ async def run(folder, probe="none", model=VEEPEAK):
             return_value=object(),
         ),
         patch("bleak.BleakClient", return_value=adapter) as connect,
+        patch("custom_components.obd_ble.twingo._slot_state", return_value="free"),
     ):
         with patch(
             "custom_components.obd_ble.config_flow.bluetooth.async_discovered_service_info",
@@ -166,6 +170,8 @@ async def run(folder, probe="none", model=VEEPEAK):
             "config_entry_id",
             "bms_sensor",
             "stationary",
+            "parked_charging",
+            "station_power_sensor",
             "extended",
             "dashboard_soc",
             "station_power_w",
@@ -179,19 +185,31 @@ async def run(folder, probe="none", model=VEEPEAK):
         await hass.async_block_till_done()
         connect.assert_not_called()
         hass.states.async_set("sensor.test_bms", "52.3")
+        if parked:
+            hass.states.async_set("sensor.test_wallbox", "6.1", {"unit_of_measurement": "kW"})
         response = await hass.services.async_call(
             "obd_ble",
             "twingo_test",
             {
                 "config_entry_id": entry.entry_id,
                 "bms_sensor": "sensor.test_bms",
-                "stationary": True,
                 "extended": probe == "none",
                 "probe": probe,
-                "dashboard_soc": 62,
-                **({"station_power_w": 6100} if probe in ("charging11", "charging29") else {}),
-                "dashboard_range": 140,
-                "dashboard_odometer": 12345,
+                **(
+                    {"parked_charging": True, "station_power_sensor": "sensor.test_wallbox"}
+                    if parked
+                    else {
+                        "stationary": True,
+                        "dashboard_soc": 62,
+                        **(
+                            {"station_power_w": 6100}
+                            if probe in ("charging11", "charging29")
+                            else {}
+                        ),
+                        "dashboard_range": 140,
+                        "dashboard_odometer": 12345,
+                    }
+                ),
             },
             blocking=True,
             return_response=True,
@@ -209,7 +227,12 @@ async def run(folder, probe="none", model=VEEPEAK):
         await hass.async_stop(force=True)
         return
     if probe != "none":
-        assert response["comparison"]["soc"]["delta"] == -2
+        if parked:
+            assert response["reads"][0]["request"] == "22504A"
+            assert set(response["comparison"]) == {"mains_w"}
+            assert response["station_guard"] == {"start_w": 6100, "end_w": 6100, "stopped": False}
+        else:
+            assert response["comparison"]["soc"]["delta"] == -2
         if probe in ("battery29", "quick29", "cells29"):
             assert response["protocol"] == "restored"
             assert response["comparison"]["soc_29"]["delta"] == -2
@@ -246,7 +269,7 @@ async def run(folder, probe="none", model=VEEPEAK):
                 assert state.attributes["in_last_test"] and not state.attributes["verified"]
                 assert state.attributes["sampled_at"] == response["timestamps"][key]
                 assert abs(float(state.state) - value) < 0.0001, state
-        assert len(hass.states.async_entity_ids("sensor")) == 36
+        assert len(hass.states.async_entity_ids("sensor")) == 36 + int(parked)
         print(f"Core {__version__}, {probe}, diagnostica e disconnessione OK")
         assert await hass.config_entries.async_unload(entry.entry_id)
         await hass.async_stop(force=True)
@@ -280,7 +303,16 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--probe",
-        choices=("none", "adapter", "battery29", "charging11", "charging29", "cells29", "quick29"),
+        choices=(
+            "parked",
+            "none",
+            "adapter",
+            "battery29",
+            "charging11",
+            "charging29",
+            "cells29",
+            "quick29",
+        ),
         default="none",
     )
     parser.add_argument("--model", choices=(VEEPEAK, VGATE), default=VEEPEAK)

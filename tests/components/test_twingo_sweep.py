@@ -639,3 +639,26 @@ async def test_charging29_zero_power_is_not_missing(rig):
     assert report["charging"]["mains_w"] == 0
     assert report["checks"]["dc_w_signed"] == report["checks"]["lbc_dc_w_signed"] == 0
     assert report["charging"]["verified"] is False
+
+
+async def test_parked_charger_only_keeps_ac_measurements(rig):
+    adapter, _ = rig
+    adapter.replies.update(
+        {
+            "222001": "793056220010DF0",
+            "222002": "NO DATA",
+            "229002": "18DAF1DB037F2231",
+            "229003": "18DAF1DB037F2231",
+            "229005": "18DAF1DB037F2231",
+            "22900D": "18DAF1DB037F2231",
+        }
+    )
+    link = BleSerialTransport(AsyncMock(return_value=object()))
+    report = await sweep.run_sweep(
+        link, extended=False, healthy=lambda: True, probe="charging29", parked_charging=True
+    )
+    assert report["values"] == {}
+    assert report["status"] == "partial"
+    assert report["charging"]["phase1_a"] == 23
+    assert report["charging"]["mains_w"] == 6000
+    assert report["disconnect"] == "ok" and report["protocol"] == "restored"

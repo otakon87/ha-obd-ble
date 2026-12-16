@@ -580,3 +580,162 @@ async def test_charging_reference_never_fills_missing_power(hass):
         assert diag["last_valid"]["soh_29"] == 90
         radio.assert_called_once()
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+def parked_data(entry):
+    return {
+        "config_entry_id": entry.entry_id,
+        "bms_sensor": "sensor.jk",
+        "probe": "charging29",
+        "parked_charging": True,
+        "station_power_sensor": "sensor.evse",
+    }
+
+
+async def test_parked_requires_exclusive_confirmation_and_live_wallbox(hass):
+    entry = await setup(hass)
+    hass.states.async_set("sensor.jk", "1")
+    watts = {"unit_of_measurement": "W"}
+    hass.states.async_set("sensor.evse", "5100", watts)
+
+    async def invoke(**changes):
+        return await hass.services.async_call(
+            "obd_ble",
+            "twingo_test",
+            parked_data(entry) | changes,
+            blocking=True,
+            return_response=True,
+        )
+
+    with (
+        patch.object(twingo, "_slot_state", return_value="free") as slot,
+        patch(
+            "custom_components.obd_ble.twingo.bluetooth.async_ble_device_from_address",
+            return_value=object(),
+        ),
+        patch("bleak.BleakClient") as radio,
+    ):
+        for invalid in (
+            {"stationary": True},
+            {"parked_charging": False},
+            {"probe": "none"},
+            {"probe": "charging11"},
+            {"probe": "battery29"},
+            {"probe": "adapter"},
+            {"extended": True},
+            {"reconnect": True},
+            {"station_power_w": 5100},
+            {"station_power_sensor": "sensor.jk"},
+            {"station_power_sensor": "sensor.missing"},
+        ):
+            with pytest.raises(ServiceValidationError):
+                await invoke(**invalid)
+        for value, attrs in (
+            ("0", watts),
+            ("-1", watts),
+            ("unknown", watts),
+            ("nan", watts),
+            ("unavailable", watts),
+            ("25001", watts),
+            ("5100", watts | {"restored": True}),
+            ("23", {"unit_of_measurement": "A"}),
+            ("1", {"unit_of_measurement": "kWh"}),
+        ):
+            hass.states.async_set("sensor.evse", value, attrs)
+            with pytest.raises(ServiceValidationError):
+                await invoke()
+        hass.states.async_set("sensor.evse", "5100", watts)
+        from datetime import timedelta
+
+        with (
+            patch.object(
+                twingo.dt_util,
+                "utcnow",
+                return_value=hass.states.get("sensor.evse").last_reported + timedelta(seconds=21),
+            ),
+            pytest.raises(ServiceValidationError, match="wallbox"),
+        ):
+            await invoke()
+        for state in ("unknown", "busy"):
+            slot.return_value = state
+            with pytest.raises(ServiceValidationError):
+                await invoke()
+        radio.assert_not_called()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize(
+    ("scenario", "expected"),
+    [
+        ("ok", "ok"),
+        ("station", "station_stop"),
+        ("jk", "bms_stop"),
+        ("zero", "charge_unconfirmed"),
+        ("absent", "charge_unconfirmed"),
+        ("silence", "no_data_stop"),
+        ("nrc", "nrc_stop"),
+        ("invalid", "charge_unconfirmed"),
+    ],
+)
+async def test_parked_charge_only(hass, scenario, expected):
+    entry = await setup(hass)
+    hass.states.async_set("sensor.jk", "5")
+    hass.states.async_set("sensor.evse", "5100", {"unit_of_measurement": "W"})
+    dev = Adapter()
+    dev.replies["222001"] = "793056220010DF0"
+    dev.replies["22504A"] = {
+        "zero": "7930562504A4E20",
+        "silence": "NO DATA",
+        "nrc": "793037F2231",
+        "invalid": "7930562504AFFFF",
+    }.get(scenario, "7930562504A61F4")
+    if scenario == "absent":
+        dev.replies["22500D"] = "7930462500D00"
+    writer = dev.write_gatt_char
+
+    async def write(char, data, response):
+        await writer(char, data, response)
+        if data.strip() == b"229002" and scenario in ("station", "jk"):
+            entity = "sensor.jk" if scenario == "jk" else "sensor.evse"
+            hass.states.async_set(entity, "unavailable")
+
+    dev.write_gatt_char = write
+    with (
+        patch.object(twingo, "_slot_state", return_value="free"),
+        patch(
+            "custom_components.obd_ble.twingo.bluetooth.async_ble_device_from_address",
+            return_value=object(),
+        ),
+        patch("bleak.BleakClient", return_value=dev) as radio,
+    ):
+        result = await hass.services.async_call(
+            "obd_ble", "twingo_test", parked_data(entry), blocking=True, return_response=True
+        )
+        assert result["status"] == expected
+        assert result["disconnect"] == "ok" and not dev.is_connected
+        radio.assert_called_once()
+        assert result["reads"][0]["request"] == "22504A"
+        assert result["parked_charging"]
+        assert result["station_guard"]["stopped"] == (scenario == "station")
+        assert result["bms"]["healthy_at_end"] == (scenario != "jk")
+        if scenario == "ok":
+            assert len(result["reads"]) == 14 and result["protocol"] == "restored"
+            assert result["comparison"] == {
+                "mains_w": {"station_w": 5100, "measured": 5076, "delta": -24}
+            }
+            assert result["charging"]["phase1_a"] == 23
+            assert result["station_guard"]["end_w"] == 5100
+            diag = await diagnostics.async_get_config_entry_diagnostics(hass, entry)
+            assert diag["vehicle"]["station_guard"] == result["station_guard"]
+            assert "sensor.evse" not in json.dumps(diag)
+        elif scenario in ("station", "jk"):
+            assert dev.commands[-1] == "229002" and result["protocol"] == "unconfirmed"
+        else:
+            assert all(row["tx"] == "792" for row in result["reads"])
+            assert "ATSP7" not in dev.commands
+            assert len(result["reads"]) == (5 if scenario == "absent" else 1)
+        with pytest.raises(ServiceValidationError, match="Attendi"):
+            await hass.services.async_call(
+                "obd_ble", "twingo_test", parked_data(entry), blocking=True, return_response=True
+            )
+    assert await hass.config_entries.async_unload(entry.entry_id)

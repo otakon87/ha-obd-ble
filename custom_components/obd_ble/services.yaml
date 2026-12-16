@@ -1,6 +1,6 @@
 twingo_test:
   name: Prova Twingo Electric
-  description: Una lettura con auto ferma e quadro acceso. Interrompe se il sensore JK BMS non si aggiorna per 20 secondi.
+  description: Seleziona una sola conferma a veicolo fermo. Interrompe se il sensore JK BMS non si aggiorna per 20 secondi.
   fields:
     config_entry_id:
       name: Integrazione Twingo
@@ -16,10 +16,21 @@ twingo_test:
           domain: sensor
     stationary:
       name: Confermo auto ferma in P, freno di stazionamento inserito e quadro acceso
-      required: true
       default: false
       selector:
         boolean:
+    parked_charging:
+      name: Confermo auto ferma in P, freno inserito, quadro spento e ricarica AC in corso
+      description: Solo charging29 con sensore wallbox, senza riconnessione e senza prova estesa.
+      default: false
+      selector:
+        boolean:
+    station_power_sensor:
+      name: Potenza AC misurata dalla wallbox a quadro spento
+      description: Sensore dedicato in W o kW. Usare la potenza istantanea della presa, escludendo limiti e consumi domestici.
+      selector:
+        entity:
+          domain: sensor
     extended:
       name: Includi anche corrente, temperature e SOC utente LBC
       default: false
