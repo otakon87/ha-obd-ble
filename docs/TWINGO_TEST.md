@@ -1,5 +1,7 @@
 # Twingo III Electric 22 kWh · prova locale 0.3.1a7
 
+**Ambito della guida · 22 dicembre 2026.** La procedura riguarda esclusivamente il codice 0.3.1a7 presente in questo ramo. Se l’installazione riporta 0.4.0rc1 o espone azioni ulteriori, conservare i sorgenti installati e confrontare il relativo schema prima di intervenire. Copiare questa cartella sopra una versione più recente sarebbe un downgrade. Vedere [istruzioni di progetto](../AGENTS.md).
+
 **Versione sperimentale in sola lettura.** La 0.3.1a7 consente una singola lettura manuale a quadro spento soltanto durante una ricarica AC confermata, con controllo della potenza istantanea della wallbox. La 0.3.1a5 ha già la prova manuale `charging11`. La 0.3.1a6 aggiunge `charging29`, per confrontare i dati del caricatore di bordo (BCB), della centralina veicolo (EVC) e del controller batteria (LBC) durante una sola connessione. Entrambe le prove di ricarica attendono il primo riscontro sulla vettura. Nessuna azione automatica al collegamento della presa.
 
 ## Aggiornamento dalla 0.3.1a6

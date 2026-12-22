@@ -1,7 +1,11 @@
 # OBD BLE Vehicle Monitor for Home Assistant
 
+**Fork documentation · 22 December 2026** — [Gemini guide in Italian](GEMINI.md) · [Contributor instructions](AGENTS.md) · [Twingo development branch](https://github.com/otakon87/ha-obd-ble/tree/feature/renault-twingo-electric)
+
+The default branch contains 0.3.0. The experimental Twingo branch contains 0.3.1a7. Check the installed manifest before copying files. These branches do not contain the source for 0.4.0rc1.
+
 > **Fork sperimentale · Renault Twingo III Electric 22 kWh**
-> Per aggiornare alla 0.3.1a7 e acquisire i dati del quadro seguire la [guida in italiano](docs/TWINGO_TEST.md).
+> Per le sole prove della 0.3.1a7 consultare la [guida in italiano](docs/TWINGO_TEST.md).
 > Prova manuale `charging29` anche a quadro spento durante la ricarica AC, con sensore wallbox dedicato. [Procedura e limiti](docs/TWINGO_TEST.md#prima-prova-di-ricarica).
 > [Veepeak BLE e Vgate iCar Pro 2S](docs/TWINGO_ADATTATORI.md) · rilevamento, sostituzione e diagnostica.
 > Installazione locale e letture solo con l’azione manuale `obd_ble.twingo_test`.

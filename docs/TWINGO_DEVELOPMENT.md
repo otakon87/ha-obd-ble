@@ -1,5 +1,11 @@
 # Renault Twingo III Electric — development plan
 
+## Status on 22 December 2026
+
+This branch contains 0.3.1a7. See [the version-specific guide](TWINGO_TEST.md) for recorded results and [adapter notes](TWINGO_ADATTATORI.md) for open hardware questions. A documentation review compiled 37 Python files offline. The full integration suite and physical vehicle tests were not run during that review. The milestones below are a plan, not a record of acceptance.
+
+For a newer local build, obtain its actual sources and tests, compare its action schemas, review safety checks and remove private data before proposing any public changes. Preserve existing vehicle profiles and use a separate development branch.
+
 Experimental local Home Assistant integration; no HACS publication or upstream PR until explicitly approved.
 
 ## Milestones
