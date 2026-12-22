@@ -1,5 +1,9 @@
 # OBD BLE Vehicle Monitor for Home Assistant
 
+**Fork documentation · 22 December 2026** — [Gemini guide in Italian](GEMINI.md) · [Contributor instructions](AGENTS.md) · [Twingo development branch](https://github.com/otakon87/ha-obd-ble/tree/feature/renault-twingo-electric)
+
+The default branch contains 0.3.0. The experimental Twingo branch contains 0.3.1a7. Check the installed manifest before copying files. These branches do not contain the source for 0.4.0rc1.
+
 Poll a car over a Bluetooth LE OBD-II adapter and expose battery state,
 temperatures, charging rates, and odometer as Home Assistant entities. Built
 for the **Chevrolet Bolt EV/EUV** with a **Veepeak OBDCheck BLE+** adapter;
