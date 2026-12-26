@@ -1,27 +1,21 @@
-# Twingo III Electric 22 kWh · prova locale 0.3.1a7
+# Twingo III Electric 22 kWh · 1.0.1 locale
 
-**Ambito della guida · 22 dicembre 2026.** La procedura riguarda esclusivamente il codice 0.3.1a7 presente in questo ramo. Se l’installazione riporta 0.4.0rc1 o espone azioni ulteriori, conservare i sorgenti installati e confrontare il relativo schema prima di intervenire. Copiare questa cartella sopra una versione più recente sarebbe un downgrade. Vedere [istruzioni di progetto](../AGENTS.md).
-
-**Versione sperimentale in sola lettura.** La 0.3.1a7 consente una singola lettura manuale a quadro spento soltanto durante una ricarica AC confermata, con controllo della potenza istantanea della wallbox. La 0.3.1a5 ha già la prova manuale `charging11`. La 0.3.1a6 aggiunge `charging29`, per confrontare i dati del caricatore di bordo (BCB), della centralina veicolo (EVC) e del controller batteria (LBC) durante una sola connessione. Entrambe le prove di ricarica attendono il primo riscontro sulla vettura. Nessuna azione automatica al collegamento della presa.
-
-## Aggiornamento dalla 0.3.1a6
-
-Salvare la diagnostica precedente e la cartella di backup fuori da `custom_components`. Sostituire `custom_components/obd_ble` con quella della 0.3.1a7 e riavviare solo Home Assistant Core. **Mantenere la voce Twingo esistente**. Le 35 entità mantengono le proprie chiavi. Lasciare riprendere la trasmissione del JK BMS prima di iniziare. Non serve modificare ESPHome. Per tornare alla 0.3.1a6 ripristinare la cartella precedente e riavviare Core.
+**Inizia dalla [guida alla 1.0](TWINGO_1.md)**. Questa pagina descrive le azioni diagnostiche manuali. Possono risvegliare il veicolo anche con quadro spento. Le centraline a riposo potrebbero non rispondere.
 
 ## Prima prova di ricarica
 
 1. Usare l'adattatore già collaudato. Per un adattatore nuovo fare prima la verifica dedicata in una sessione separata. Chiudere le altre applicazioni OBD.
-2. Attendere una normale ricarica AC già attiva. Lasciare la Twingo ferma in P con freno di stazionamento inserito. Il quadro può restare spento e le porte chiuse. Non avviare o modificare la ricarica per il test.
-3. Controllare che il sensore numerico JK si aggiorni regolarmente da almeno un minuto e che lo slot BLE sia libero. Per la prova a quadro spento controllare anche la wallbox. Deve indicare ricarica attiva e potenza positiva. Identificare un sensore dedicato alla potenza istantanea erogata in W o kW. Sono esclusi il limite in ampere, l'energia cumulata, l'assorbimento domestico e le medie mobili.
-4. In **Strumenti → Azioni** scegliere **Prova Twingo Electric**. Selezionare la voce Twingo, il sensore JK e **Ricarica AC in corso, rete e batteria a 11 e 29 bit** (`charging29`). Disattivare prova estesa e riconnessione. Usare una sola delle due conferme sotto descritte. I dati del quadro sono facoltativi.
+2. Per verificare la ricarica attendere una sessione AC già attiva.
+3. Controllare che il sensore numerico JK si aggiorni regolarmente da almeno un minuto e che lo slot BLE sia libero. Per la prova con controllo AC controllare anche la wallbox. Deve indicare ricarica attiva e potenza positiva. Identificare un sensore dedicato alla potenza istantanea erogata in W o kW. Sono esclusi il limite in ampere, l'energia cumulata, l'assorbimento domestico e le medie mobili.
+4. In **Strumenti → Azioni** scegliere **Prova Twingo Electric**. Selezionare la voce Twingo, il sensore JK e **Ricarica AC in corso, rete e batteria a 11 e 29 bit** (`charging29`). Disattivare prova estesa e riconnessione. I dati del quadro sono facoltativi.
 5. Eseguire una volta. Salvare la risposta, verificare la disconnessione, il ripristino del protocollo se c'è stato il passaggio a 29 bit, lo slot e il JK per almeno due minuti. In caso di problemi non lanciare una seconda prova. Nessun comando avvia, interrompe o regola la carica.
 
-### Conferme alternative
+### Lettura con o senza controllo della wallbox
 
-- **Quadro spento durante la ricarica AC** — selezionare solo `parked_charging` e indicare il sensore `station_power_sensor`. Omettere il valore manuale `station_power_w`. Lo slot deve risultare libero. La potenza deve restare positiva, entro 25 kW e aggiornata entro 20 s. Il campione iniziale viene usato come riferimento. Lo stato di ricarica e la posizione P sono confermati dalla persona che lancia la prova. Il solo dato di potenza non accerta queste condizioni.
-- **Quadro acceso** — conservare la conferma `stationary`. Omettere il sensore wallbox. Nelle prove di ricarica è possibile indicare la potenza realmente misurata in watt in `station_power_w`. Le altre prove richiedono sempre il quadro acceso. Con la 0.3.1a6 e precedenti è disponibile soltanto questa conferma.
+- **Ricarica AC controllata**. Selezionare `parked_charging` e indicare il sensore `station_power_sensor` se non già configurato. Omettere il valore manuale `station_power_w`. Lo slot deve risultare libero. La potenza deve restare positiva, entro 25 kW e aggiornata entro 20 s.
+- **Lettura singola**. Omettere il sensore wallbox. Nelle prove di ricarica è possibile indicare la potenza effettivamente misurata in watt in `station_power_w`. Il parametro storico `stationary` viene ignorato.
 
-Esempio per la sola ricarica a quadro spento. Sostituire gli identificatori di esempio e confermare solo se le condizioni sono effettive.
+Esempio per il controllo AC. Sostituire gli identificatori di esempio.
 
 ```yaml
 action: obd_ble.twingo_test
@@ -35,7 +29,7 @@ data:
   reconnect: false
 ```
 
-La prova a quadro spento interroga per primo il caricatore di bordo. Un silenzio o un rifiuto della prima lettura ferma la prova. Potenza BCB nulla, negativa o non valida, rete assente o tipo di rete incompatibile interrompono le interrogazioni con `charge_unconfirmed`. Il controllo della wallbox usa solo lo stato già disponibile in Home Assistant. Se la potenza non è più valida durante la lettura, `station_stop` interrompe la prova e libera la connessione. Il controllo JK rimane indipendente. Il limite complessivo resta di 14 richieste, con una sola connessione. Nessun monitoraggio periodico del veicolo.
+La prova con controllo AC interroga per primo il caricatore di bordo. Un silenzio o un rifiuto della prima lettura ferma la prova. Potenza BCB nulla, negativa o non valida, rete assente o tipo di rete incompatibile interrompono le interrogazioni con `charge_unconfirmed`. Il controllo della wallbox usa solo lo stato già disponibile in Home Assistant. Se la potenza non è più valida durante la lettura, `station_stop` interrompe la prova e libera la connessione. Il controllo JK rimane indipendente. Il limite complessivo resta di 14 richieste, con una sola connessione. Questa azione termina dopo la singola lettura.
 
 ### Come leggere il risultato della ricarica
 
@@ -44,10 +38,10 @@ La prova a quadro spento interroga per primo il caricatore di bordo. Un silenzio
 | `charging.mains_w`, `charging.mains_type` | Potenza attiva di rete in W e tipo di alimentazione segnalato dal BCB. `ac_single` indica monofase, `ac_three` trifase. |
 | `charging.phase1_a`, `charging.pilot_pct` | Corrente efficace della sola fase 1 e duty cycle del pilota. Non moltiplicare per tre né dedurre la potenza assorbita dal duty cycle. |
 | `charging.mains_present` | Indicazione sperimentale della presenza di tensione di rete, esclusiva di `charging29`. Il segnale non basta a confermare il trasferimento di energia. |
-| `comparison.mains_w` | Usa il campione iniziale della wallbox oppure il riferimento manuale a quadro acceso. Lo scarto è il dato BCB meno il riferimento esterno. Senza risposta BCB, misura e scarto restano nulli. |
+| `comparison.mains_w` | Usa il campione iniziale della wallbox oppure il riferimento manuale. Lo scarto è il dato BCB meno il riferimento esterno. Senza risposta BCB, misura e scarto restano nulli. |
 | `checks.dc_w_signed`, `checks.lbc_dc_w_signed` | Prodotti in watt di tensione e corrente rispettivamente EVC e LBC. Ogni coppia deve provenire dalla stessa centralina nella stessa sessione, entro 5 s. Il secondo prodotto richiede `charging29`. |
 | `checks.lbc_minus_evc_v`, `checks.lbc_minus_evc_abs_a` | Differenze tra le due fonti sulla tensione e sui moduli delle correnti, quando disponibili. Sono campioni sequenziali. Il verso della corrente resta da verificare. |
-| `station_guard` | Solo a quadro spento. Potenza della wallbox iniziale e finale in watt e indicazione di arresto per perdita del riferimento. |
+| `station_guard` | Solo con controllo AC. Potenza della wallbox iniziale e finale in watt e indicazione di arresto per perdita del riferimento. |
 | `diagnostic_timestamps` | Orari UTC delle misure riservate alla diagnostica. Per le misure esposte in HA usare `timestamps`. |
 
 La soglia di 5 secondi è una scelta prudenziale del software. In caso di superamento, `charging.evc_power_omitted` o `charging.lbc_power_omitted` riporta `sample_gap`. Una misura assente non viene sostituita da zero, da una misura precedente o dal riferimento esterno. Una singola acquisizione non permette di stimare il rendimento della ricarica o i kWh accumulati. I campi BCB e la nuova corrente LBC restano diagnostici.
@@ -63,7 +57,7 @@ La soglia di 5 secondi è una scelta prudenziale del software. In caso di supera
 
 Nelle prove a veicolo fermo con la Veepeak, le letture `battery29` e `cells29` sono riuscite e il JK ha continuato a trasmettere. A tre livelli di carica ravvicinati il SOC EVC arrotondato per eccesso è coinciso con il quadro. La regola rimane da verificare durante la ricarica. Le due letture del SOH LBC differiscono di un passo di misura. La stima assoluta richiede ancora un confronto indipendente.
 
-Il SOC standard ha restituito zero in entrambe le sessioni con batteria parzialmente carica. Le prove a 11 bit escludono `015B`, `019A` e la famiglia `2290xx`. Il SOC ora proviene da `222002` sulla centralina EVC. La cronologia precedente rimane intatta. Al passaggio dalla a1 il sensore riparte da sconosciuto. La chiave dell'entità è rimasta la stessa, quindi il suo ID può ancora contenere `soc_obd`. Controllare l'attributo `obd_source`. Il SOC utente LBC a 29 bit (`18DADBF1/229002`) rimane distinto dal SOC EVC (`7E4/222002`) e dalla precedente ipotesi LBC a 11 bit (`79B/2101`). Il ruolo del SOC EVC come SOC interno resta da confermare. Evitare automazioni di ricarica durante il collaudo.
+Il SOC standard ha restituito zero nelle prime due sessioni con batteria parzialmente carica. Le prove a 11 bit escludono `015B`, `019A` e la famiglia `2290xx`. Il SOC ora proviene da `222002` sulla centralina EVC. La cronologia precedente rimane intatta. Al passaggio dalla a1 il sensore riparte da sconosciuto. La chiave dell'entità è rimasta la stessa, quindi il suo ID può ancora contenere `soc_obd`. Controllare l'attributo `obd_source`. Il SOC utente LBC a 29 bit (`18DADBF1/229002`) rimane distinto dal SOC EVC (`7E4/222002`) e dalla precedente ipotesi LBC a 11 bit (`79B/2101`). Il ruolo del SOC EVC come SOC interno resta da confermare. Evitare automazioni di ricarica durante il collaudo.
 
 ## Quale prova scegliere
 
@@ -80,23 +74,23 @@ Il SOC standard ha restituito zero in entrambe le sessioni con batteria parzialm
 | `charging11` | No | 11 | Rete e batteria durante una ricarica AC già in corso |
 | `charging29` | No | 14 | EVC, BCB e LBC durante una ricarica AC. Include i due SOC e SOH. Esclude chilometraggio, PEB, celle e temperature. |
 
-Le prove mirate sono alternative. Attendere la verifica dello slot e della continuità del JK prima di qualsiasi altra sessione. I campi specifici di ricarica BCB restano nella diagnostica. Nessun piano viene eseguito automaticamente.
+Le prove mirate sono alternative. Attendere la verifica dello slot e della continuità del JK prima di qualsiasi altra sessione. I campi specifici di ricarica BCB restano nella diagnostica. Le ripetizioni richiedono una prova di un ciclo o il controllo AC configurato.
 
 ## Installazione e ripristino
 
 1. Eseguire un backup di Home Assistant. Se è già presente `obd_ble`, salvare la vecchia cartella fuori da `custom_components`. Disabilitare eventuali voci che interrogano lo stesso adattatore. Il dominio è condiviso con il progetto originale.
-2. Estrarre lo ZIP su computer. Anche lo ZIP del branch GitHub va bene. Copiare **solo** la cartella `custom_components/obd_ble` in `/config/custom_components/`. Verificare che il percorso risultante sia `/config/custom_components/obd_ble/manifest.json`, versione `0.3.1a7`. Evitare sovrapposizioni di versioni. Nessun aggiornamento ESPHome o installazione HACS.
+2. Estrarre lo ZIP su computer. Usare il pacchetto della versione locale. Copiare **solo** la cartella `custom_components/obd_ble` in `/config/custom_components/`. Verificare che il percorso risultante sia `/config/custom_components/obd_ble/manifest.json`, versione `1.0.1`. Evitare sovrapposizioni di versioni. Nessun aggiornamento ESPHome o installazione HACS.
 3. Riavviare Home Assistant Core in una finestra adatta. Durante il riavvio HA interrompe temporaneamente la raccolta degli stati. Attendere la ripresa stabile del JK BMS. Non riavviare il nodo ESP32.
-4. Solo alla prima installazione, in **Impostazioni → Dispositivi e servizi → Aggiungi integrazione** cercare **OBD BLE Vehicle Monitor**, scegliere l’adattatore BLE e inserire il nome Twingo. Selezionare espressamente **Renault Twingo III Electric 22 kWh (sperimentale, solo test manuale)**. Gli altri profili si connettono automaticamente.
-5. Con la Twingo non partono scansioni dedicate, connessioni, polling o letture VIN alla configurazione, alla ricezione degli annunci o al riavvio. Le 35 entità inizialmente sconosciute sono normali. L'azione amministrativa è l'unico avvio previsto. Non usare il REPL, il banco generico o un'automazione periodica.
+4. Solo alla prima installazione, in **Impostazioni → Dispositivi e servizi → Aggiungi integrazione** cercare **OBD BLE Vehicle Monitor**, scegliere l’adattatore BLE e inserire il nome Twingo. Selezionare espressamente **Renault Twingo III Electric 22 kWh**. Gli altri profili si connettono automaticamente.
+5. La configurazione iniziale è manuale. Le letture automatiche richiedono attivazione nelle opzioni e ricarica effettiva. Dopo il riavvio il controllo si riattiva con dati nuovi. Le entità storiche possono restare sconosciute fino alla prima lettura.
 6. Per tornare indietro attendere la fine della prova, disabilitare o rimuovere la voce Twingo, ripristinare la cartella precedente oppure togliere la cartella appena aggiunta se non ci sono altre voci. Riavviare Core. Se necessario ripristinare il backup. Non modificare i file interni di Home Assistant.
 
-## Una sessione da fermo
+## Lettura manuale
 
-- Prima di accendere il quadro, individuare un sensore **numerico del JK BMS** che invia dati ogni pochi secondi, preferibilmente il tempo di funzionamento totale, se disponibile. Verificare per almeno un minuto che la cadenza sia regolare. Usare `last_reported`, che include anche valori invariati. Evitare stati ripristinati o sensori lenti. L'integrazione controlla il sensore scelto, non può accertare da sola che appartenga al JK.
+- Individuare un sensore **numerico del JK BMS** che invia dati ogni pochi secondi, preferibilmente il tempo di funzionamento totale, se disponibile. Verificare per almeno un minuto che la cadenza sia regolare. Usare `last_reported`, che include anche valori invariati. Evitare stati ripristinati o sensori lenti. L'integrazione controlla il sensore scelto, non può accertare da sola che appartenga al JK.
 - Controllare che lo slot del proxy sia libero e che altre app non usino lo stesso adattatore. Lasciare invariate la scansione passiva e le connessioni del nodo. Un annuncio BLE con FFF0 o 18F0 non prova la connettività GATT. Home Assistant sceglie il percorso BLE tra quelli disponibili.
-- Auto ferma in P, freno di stazionamento inserito, nessuna manovra. Quadro acceso salvo la specifica prova di ricarica a quadro spento descritta sopra. Annotare ora, SOC, autonomia, chilometraggio e stato di ricarica visibili. Non usare su strada né per provare a risvegliare il veicolo.
-- In **Strumenti → Azioni** (oppure **Strumenti per sviluppatori → Azioni**) scegliere **Prova Twingo Electric** (`obd_ble.twingo_test`). Selezionare la voce Twingo e il sensore numerico JK. Compilare i tre riferimenti facoltativi del quadro, lasciando vuoti quelli non visibili. Confermare solo la condizione effettiva del quadro e della vettura.
+- Annotare, se disponibili, SOC, autonomia, chilometraggio e stato di ricarica. Evitare distrazioni alla guida.
+- In **Strumenti → Azioni** (oppure **Strumenti per sviluppatori → Azioni**) scegliere **Prova Twingo Electric** (`obd_ble.twingo_test`). Selezionare la voce Twingo e il sensore numerico JK. Compilare i tre riferimenti facoltativi del quadro, lasciando vuoti quelli non visibili.
 - Solo se la prova mirata è impostata su **Nessuna**, per una singola acquisizione estesa selezionare **Includi anche corrente, temperature e SOC utente LBC** ed eseguire una volta. Si fanno al massimo 14 richieste. Se l'opzione è disattivata si fanno al massimo 8 richieste, con autonomia, SOH e il candidato SOC EVC. Non serve fare entrambe le prove.
 - Conservare la risposta dell'azione. La diagnostica scaricabile dalla voce dell'integrazione include l'ultima prova in memoria, sovrascritta alla successiva e persa al riavvio. Salvare prima di riavviare. Non rendere pubblici i file. Contengono orari, distanze e dati dell'auto. Verificare anche i metadati aggiunti da HA prima di condividerli.
 - Controllare subito `disconnect`, disponibilità dello slot e andamento del JK per almeno due minuti. In caso di interruzioni, anomalie del veicolo o rilascio incerto, non riprovare. Attendere l'arresto della sessione, scollegare fisicamente l’adattatore se necessario e verificare il recupero del JK. Una volta spento il quadro, osservare il normale ritorno a riposo senza inviare altre interrogazioni. Il silenzio della radio non certifica il sonno delle ECU.
@@ -131,7 +125,9 @@ Nelle prove veicolo, ELM con reset, eco disattivato, header visibili e protocoll
 
 Le prove `battery29`, `quick29`, `cells29` e `charging29` passano, dopo i riferimenti a 11 bit, al protocollo 7 con `ATSP7`, `ATCP18`, `ATSHDADBF1` e filtro `ATCRA18DAF1DB`. Sono accettate solo risposte con l’indirizzo previsto. Tutti i nuovi dati attesi stanno in un singolo frame. Il ritorno a `ATSP6` è condizionato al collegamento e alla salute del JK. Una perdita BLE, un timeout o un arresto per JK possono lasciare il protocollo a 29 bit. Non continuare in automatico. Ogni nuova prova veicolo inizializza comunque l’adattatore a 11 bit.
 
-Il primo `NO DATA` sulla sonda iniziale interrompe la prova. In seguito si salta il resto della centralina silenziosa. Solo sull'EVC che ha già risposto positivamente è permesso provare un DID differente dopo un singolo silenzio. Due silenzi consecutivi terminano sempre la prova. Un silenzio può indicare un identificatore assente o un'auto a riposo. Non forzare nuovi tentativi. I rifiuti 11, 12 e 31 vengono registrati e si passa alla lettura seguente. Gli altri NRC, incluso 78 senza positivo nello stesso scambio, fermano la prova. Timeout, frame indecifrabile, errore di bus o disconnessione interrompono il ciclo. Lunghezza o plausibilità errate scartano il singolo valore.
+Con `battery29` si leggono EVC a 11 bit, LBC a 29 bit e, dopo conferma del ripristino a 11 bit, TDB e PEB. Un `NO DATA` fa saltare il resto della centralina. Due silenzi consecutivi chiudono la lettura. Se EVC e LBC non hanno prodotto alcuna misura utilizzabile si evitano le centraline secondarie. Il rapporto `vehicle.ecus` distingue le richieste tentate, i campioni validi e le mancate risposte per centralina. L'esito `partial` richiede almeno un dato valido della sessione. Errori di bus, risposte malformate, arresti JK e problemi di chiusura restano errori.
+
+Negli altri piani il primo `NO DATA` sulla sonda iniziale interrompe la prova. In seguito si salta il resto della centralina silenziosa. Solo sull'EVC che ha già risposto positivamente è permesso provare un DID differente dopo un singolo silenzio. Due silenzi consecutivi terminano sempre la prova. Un silenzio può indicare un identificatore assente o un'auto a riposo. Non forzare nuovi tentativi. I rifiuti 11, 12 e 31 vengono registrati e si passa alla lettura seguente. Gli altri NRC, incluso 78 senza positivo nello stesso scambio, fermano la prova. Timeout, frame indecifrabile, errore di bus o disconnessione interrompono il ciclo. Lunghezza o plausibilità errate scartano il singolo valore.
 
 In `cells29`, se una cella o una sonda viene rifiutata con NRC 11, 12 o 31 o il suo valore è fuori intervallo, si saltano i successivi identificatori della stessa serie. Un `NO DATA` sulla LBC interrompe le richieste alla LBC. Le letture saltate appaiono in `not_attempted`.
 

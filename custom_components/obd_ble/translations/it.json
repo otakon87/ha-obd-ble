@@ -4,7 +4,7 @@
     "step": {
       "user": {
         "title": "Aggiungi veicolo",
-        "description": "Seleziona l'adattatore OBD o inserisci il suo indirizzo Bluetooth. Per la Twingo scegli il profilo Renault sperimentale, con avvio solo manuale. I profili Chevrolet e Kia effettuano letture automatiche.",
+        "description": "Seleziona l'adattatore OBD o inserisci il suo indirizzo Bluetooth. Per la Twingo scegli il profilo Renault con avvio manuale predefinito. I profili Chevrolet e Kia effettuano letture automatiche.",
         "data": {
           "address": "Indirizzo Bluetooth dell'adattatore",
           "name": "Nome del veicolo",
@@ -14,7 +14,7 @@
       },
       "confirm": {
         "title": "Configura {name}",
-        "description": "Adattatore {name} ({address}). Per la Twingo seleziona il profilo Renault sperimentale, con avvio solo manuale.",
+        "description": "Adattatore {name} ({address}). Per la Twingo seleziona il profilo Renault con avvio manuale predefinito.",
         "data": {
           "name": "Nome del veicolo",
           "profile": "Profilo del veicolo",
@@ -44,11 +44,92 @@
   "options": {
     "step": {
       "init": {
-        "title": "Intervalli di lettura",
+        "title": "Opzioni del veicolo",
         "data": {
           "idle_interval": "Intervallo a riposo (secondi)",
           "charging_interval": "Intervallo in carica (secondi)"
+        },
+        "menu_options": {
+          "settings": "Sensori e diagnostica",
+          "battery": "Leggi batteria",
+          "charge": "Leggi durante la ricarica AC",
+          "control": "Gestione ricarica"
         }
+      },
+      "settings": {
+        "title": "Twingo · Letture locali",
+        "description": "Seleziona il tempo di funzionamento del JK BMS e la potenza istantanea della presa dedicata alla Twingo. I gruppi modificano le entità solo su richiesta. Nessun avvio automatico.",
+        "data": {
+          "bms_sensor": "JK BMS · sensore aggiornato di frequente",
+          "station_power_sensor": "Wallbox · potenza erogata in W o kW",
+          "charge_fields": "Campioni temporanei di ricarica (sperimentali)",
+          "experiments": "Letture sperimentali e storiche",
+          "diagnostics": "Diagnostica BLE e collaudo"
+        }
+      },
+      "charge": {
+        "title": "Leggi durante la ricarica AC",
+        "description": "Una sola lettura. Può risvegliare il veicolo.",
+        "data": {
+          "confirm": "Avvia la lettura"
+        }
+      },
+      "battery": {
+        "title": "Leggi batteria",
+        "description": "Una sola lettura. Può risvegliare il veicolo.",
+        "data": {
+          "confirm": "Avvia la lettura"
+        }
+      },
+      "control": {
+        "title": "Gestione ricarica",
+        "description": "Configura tutti i sensori per il monitoraggio o la modalità automatica. Installa prima l’automazione di pausa. A 100% la fine è sempre affidata alla Twingo.",
+        "data": {
+          "control_mode": "Modalità",
+          "status_sensor": "Stato wallbox",
+          "error_sensor": "Errore wallbox",
+          "mode_sensor": "Modalità wallbox",
+          "target_entity": "Obiettivo SOC",
+          "cloud_sensor": "SOC Renault Cloud",
+          "validated_sensor": "SOC Renault validato",
+          "read_interval": "Intervallo letture",
+          "loss_policy": "Senza SOC da 15 minuti sotto il 100%"
+        }
+      }
+    },
+    "error": {
+      "same_sensor": "Usa due sensori diversi.",
+      "power_unit": "Serve una potenza in W o kW.",
+      "missing": "Sensore assente.",
+      "confirmation": "Seleziona Avvia la lettura."
+    },
+    "abort": {
+      "busy": "Attendi la conclusione della prova e dei due minuti di monitoraggio del JK.",
+      "not_ready": "Verifica la configurazione e riapri le opzioni.",
+      "setup_first": "Configura prima i sensori JK e, per la ricarica, la wallbox.",
+      "blocked": "{error}",
+      "read_result": "Esito {status}. Risposte valide {count}. Disconnessione {disconnect}."
+    }
+  },
+  "selector": {
+    "group": {
+      "options": {
+        "keep": "Mantieni impostazioni",
+        "enable": "Abilita gruppo",
+        "disable": "Disabilita gruppo"
+      }
+    },
+    "control_mode": {
+      "options": {
+        "manual": "Manuale",
+        "monitor": "Monitoraggio",
+        "automatic": "Automatica"
+      }
+    },
+    "loss_policy": {
+      "options": {
+        "alert": "Solo avviso",
+        "pause": "Richiedi pausa"
       }
     }
   }

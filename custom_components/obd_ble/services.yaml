@@ -1,6 +1,6 @@
 twingo_test:
   name: Prova Twingo Electric
-  description: Seleziona una sola conferma a veicolo fermo. Interrompe se il sensore JK BMS non si aggiorna per 20 secondi.
+  description: Lettura singola. Può risvegliare il veicolo. Interrompe se il sensore JK BMS non si aggiorna per 20 secondi.
   fields:
     config_entry_id:
       name: Integrazione Twingo
@@ -10,24 +10,23 @@ twingo_test:
           integration: obd_ble
     bms_sensor:
       name: Sensore numerico JK BMS aggiornato frequentemente
-      required: true
+      description: Facoltativo se già configurato nelle opzioni Twingo.
       selector:
         entity:
           domain: sensor
-    stationary:
-      name: Confermo auto ferma in P, freno di stazionamento inserito e quadro acceso
-      default: false
+    wake_authorized:
+      name: Autorizzo la prova D, solo GATT.
       selector:
         boolean:
     parked_charging:
-      name: Confermo auto ferma in P, freno inserito, quadro spento e ricarica AC in corso
+      name: Verifica continua della potenza durante la lettura AC
       description: Solo charging29 con sensore wallbox, senza riconnessione e senza prova estesa.
       default: false
       selector:
         boolean:
     station_power_sensor:
-      name: Potenza AC misurata dalla wallbox a quadro spento
-      description: Sensore dedicato in W o kW. Usare la potenza istantanea della presa, escludendo limiti e consumi domestici.
+      name: Potenza AC misurata dalla wallbox
+      description: Facoltativo se già configurato nelle opzioni. Sensore dedicato in W o kW. Usare la potenza istantanea della presa, escludendo limiti e consumi domestici.
       selector:
         entity:
           domain: sensor
@@ -49,6 +48,8 @@ twingo_test:
           options:
             - label: Nessuna
               value: "none"
+            - label: Prova D, solo GATT senza comandi ELM (fase wake)
+              value: gatt
             - label: Solo adattatore BLE ed ELM327 (nessuna richiesta alle centraline)
               value: adapter
             - label: Batteria LBC a 29 bit
@@ -98,3 +99,127 @@ twingo_test:
           step: 1
           unit_of_measurement: "km"
           mode: box
+
+twingo_lab:
+  name: Collaudo Twingo
+  description: Osservazione passiva su richiesta, eventi di risveglio ed esportazione locale.
+  fields:
+    config_entry_id:
+      name: "Twingo"
+      required: true
+      selector:
+        config_entry: {integration: obd_ble}
+    operation:
+      name: "Operazione"
+      required: true
+      selector:
+        select: {options: [start, event, stop, export]}
+    phase:
+      name: "Fase da avviare"
+      selector:
+        select: {options: [baseline, passive, integrated, charge, wake]}
+    confirmed:
+      name: "Confermo condizioni e riferimento temporale all’avvio. Se indicata, ultima chiusura verificata."
+      selector:
+        boolean:
+    cover:
+      name: "Saracinesca chiusa, facoltativa"
+      selector:
+        entity: {domain: cover}
+    proxy:
+      name: "Nome proxy ESPHome (predefinito jk-bms)"
+      selector:
+        text:
+    bms_sensor:
+      name: "Sensore numerico JK richiesto all’avvio"
+      selector:
+        entity: {domain: sensor}
+    event:
+      name: "Evento da marcare subito prima della prova"
+      selector:
+        select: {options: [A, B, C, E]}
+    aux:
+      name: "Tensione ausiliaria già disponibile in V"
+      selector:
+        entity: {domain: sensor}
+    soc:
+      name: "SOC di trazione già disponibile in %"
+      selector:
+        entity: {domain: sensor}
+    power:
+      name: "Potenza wallbox in W"
+      selector:
+        entity: {domain: sensor}
+    dcdc:
+      name: "Convertitore DC/DC attivo"
+      selector:
+        entity: {domain: binary_sensor}
+    ecu:
+      name: "Centraline attive"
+      selector:
+        entity: {domain: binary_sensor}
+
+twingo_charge_trial:
+  name: Twingo · Osserva una ricarica locale
+  description: >-
+    Solo per una ricarica in corso sulla Prism. Start autorizza al massimo 24
+    letture in due ore, distanziate di almeno 150 s. Nessun comando alla
+    wallbox. Status consulta il rapporto. Stop annulla le letture successive.
+    Attendere la disconnessione prima di muovere la vettura.
+  fields:
+    config_entry_id:
+      name: Integrazione Twingo
+      required: true
+      selector:
+        config_entry:
+          integration: obd_ble
+    operation:
+      name: Operazione
+      required: true
+      default: status
+      selector:
+        select:
+          options:
+            - status
+            - start
+            - stop
+    target:
+      name: Soglia di confronto LBC per start
+      description: Nessun arresto della ricarica al raggiungimento della soglia.
+      selector:
+        number:
+          min: 40
+          max: 100
+          step: 1
+          unit_of_measurement: "%"
+    status_sensor:
+      name: Stato Prism (charging, waiting, paused o idle)
+      selector:
+        entity:
+          domain: sensor
+    error_sensor:
+      name: Errore Prism (none in assenza di errori)
+      selector:
+        entity:
+          domain: sensor
+    mode_sensor:
+      name: Modalità Prism (normal)
+      selector:
+        entity:
+          domain: sensor
+    confirmed:
+      name: Avvia un solo ciclo di osservazione durante la ricarica AC
+      default: false
+      selector:
+        boolean:
+
+twingo_read:
+  name: Lettura batteria Twingo
+  description: Richiede una sola lettura locale. Può risvegliare le centraline.
+  fields:
+    config_entry_id:
+      name: Integrazione Twingo
+      required: true
+      selector:
+        config_entry:
+          integration: obd_ble

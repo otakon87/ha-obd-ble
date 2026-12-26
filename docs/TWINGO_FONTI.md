@@ -1,6 +1,6 @@
 # Twingo III Electric 22 kWh · perché provare due profili Zoe
 
-**Versione sperimentale 0.3.1a7**
+**Fonti storiche della 0.3.1a7** · Per gli esiti successivi vedere la [guida RC](TWINGO_RC.md).
 
 La prova fisica con Veepeak e 0.3.1a4 ha ottenuto sette risposte dalla LBC della Twingo sugli indirizzi Zoe Ph2. Si possono quindi confrontare le sorgenti a 11 e 29 bit sulla stessa vettura. Il comportamento del caricatore BCB resta da verificare separatamente durante una ricarica già in corso. Consultare la [guida operativa](TWINGO_TEST.md).
 

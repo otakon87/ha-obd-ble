@@ -13,6 +13,8 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from time import monotonic
 
 import bleak
 from bleak.backends.characteristic import BleakGATTCharacteristic
@@ -84,6 +86,14 @@ class BleSerialTransport:
         self.model = model
         self.layout: Layout | None = None
         self.attempts = 0
+        self.links = 0
+        self.connected_at = None
+        self.connect_s = None
+        self.link_start = None
+        self.connected_seconds = 0.0
+        self.discovery_only = False
+        self.auth = "unknown"
+        self.on_link = None
         self.failure: str | None = None
         self.cleanup_uncertain = False
         self.gatt: dict = {}
@@ -123,7 +133,9 @@ class BleSerialTransport:
                 return
             except TimeoutError:
                 raise
-            except (BleakError, OSError):
+            except (BleakError, OSError) as exc:
+                if self.authentication_error(exc):
+                    raise
                 if attempt or retry is None or not healthy():
                     raise
                 async with asyncio.timeout(4):
@@ -151,7 +163,14 @@ class BleSerialTransport:
             # connect so that the sweep can clean up on cancellation.
             client = bleak.BleakClient(device, disconnected_callback=self._on_disconnect)
             self._client = client
+            start = monotonic()
             await client.connect()
+            self.connect_s = round(monotonic() - start, 3)
+            self.connected_at = datetime.now(UTC).isoformat()
+            self.link_start = monotonic()
+            self.links += 1
+            if self.on_link:
+                self.on_link()
         else:
             client = await establish_connection(
                 bleak.BleakClient, device, self._name, disconnected_callback=self._on_disconnect
@@ -201,9 +220,14 @@ class BleSerialTransport:
                     "service": uuid128(self.layout.service),
                     **self.characteristics,
                     "write_response": self._use_response,
+                    "notify_properties": sorted(set(self._rx_char.properties) & NOTIFY_PROPERTIES),
+                    "write_properties": sorted(set(props) & WRITE_PROPERTIES),
                     "standby": self.layout.standby,
                     "wake": self.layout.wake,
                 }
+
+            if guarded and self.discovery_only:
+                return
 
             def notify(char, data):
                 # Discard late fragments from an abandoned connection.
@@ -216,9 +240,33 @@ class BleSerialTransport:
                 await self.disconnect()
             raise
 
+    def authentication_error(self, err):
+        """Classify explicit indications only. Never initiate pairing."""
+        if any(
+            x in str(err).lower()
+            for x in (
+                "authentication",
+                "insufficient encryption",
+                "not paired",
+                "notauthorized",
+                "not authorized",
+                "pairing",
+                "insufficient authorization",
+            )
+        ):
+            self.auth = "auth_indication"
+            return True
+        return False
+
+    def _end_link(self):
+        if self.link_start is not None:
+            self.connected_seconds += monotonic() - self.link_start
+            self.link_start = None
+
     def _on_disconnect(self, _client: bleak.BleakClient) -> None:
         if _client is not self._client:
             return
+        self._end_link()
         self._disconnected = True
         self._data_event.set()
 
@@ -331,6 +379,7 @@ class BleSerialTransport:
             await client.disconnect()
             if strict and client.is_connected:
                 raise BleTransportError("disconnect not confirmed")
+            self._end_link()
             self.cleanup_uncertain = False
         except Exception as err:
             if strict:

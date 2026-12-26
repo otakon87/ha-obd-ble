@@ -8,11 +8,15 @@ from pathlib import Path
 from homeassistant.components.frontend import add_extra_js_url
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import Platform
+from homeassistant.const import CONF_ADDRESS, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 
+from .charge_control import ChargeControl
+from .charge_trial import ChargeTrial
+from .charge_window import ChargeWindow
 from .const import (
+    CONF_ADAPTER,
     CONF_CHARGING_INTERVAL,
     CONF_IDLE_INTERVAL,
     CONF_PROFILE,
@@ -24,6 +28,8 @@ from .const import (
     FRONTEND_VERSION,
 )
 from .coordinator import ObdBleCoordinator
+from .elm.adapters import AUTO
+from .lab import Lab, register_lab, storage
 from .twingo import register_test
 from .vehicles.registry import get_profile
 
@@ -58,6 +64,7 @@ async def _async_register_frontend(hass: HomeAssistant) -> None:
 
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     register_test(hass)
+    register_lab(hass)
     return True
 
 
@@ -65,6 +72,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ObdBleConfigEntry) -> bo
     profile = get_profile(entry.data[CONF_PROFILE])
     coordinator = ObdBleCoordinator(hass, entry, profile)
     if profile.manual_only:
+        coordinator.charge_window = ChargeWindow(hass, coordinator)
+        entry.async_on_unload(coordinator.charge_window.clear)
+        coordinator.trial = ChargeTrial(hass, entry, coordinator)
+        entry.async_on_unload(coordinator.trial.stop)
+        coordinator.lab = Lab(hass, entry, coordinator)
+        await coordinator.lab.setup()
+        coordinator.control = ChargeControl(
+            hass, entry, coordinator, hass.data[DOMAIN]["twingo_execute"]
+        )
+        entry.async_on_unload(coordinator.control.close)
         # Retire only our legacy BLE connection, retaining the device identifier.
         registry = dr.async_get(hass)
         identifier = (DOMAIN, coordinator.vehicle_key)
@@ -89,8 +106,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ObdBleConfigEntry) -> bo
     entry.runtime_data = coordinator
     platforms = [Platform.SENSOR] if profile.manual_only else PLATFORMS
     await hass.config_entries.async_forward_entry_setups(entry, platforms)
-    if not profile.manual_only:
-        entry.async_on_unload(entry.add_update_listener(_async_options_updated))
+    entry.async_on_unload(entry.add_update_listener(_async_options_updated))
     return True
 
 
@@ -101,6 +117,16 @@ async def _async_options_updated(hass: HomeAssistant, entry: ObdBleConfigEntry) 
     which fires this listener too — that must not bounce the integration.
     """
     coordinator = entry.runtime_data
+    if coordinator.profile.manual_only:
+        if coordinator.address != entry.data[
+            CONF_ADDRESS
+        ] or coordinator.lab.model != entry.data.get(CONF_ADAPTER, AUTO):
+            await hass.config_entries.async_reload(entry.entry_id)
+            return
+        if coordinator.control.options != entry.options:
+            coordinator.control.configure()
+            coordinator.async_update_listeners()
+        return
     requested = (
         timedelta(seconds=entry.options.get(CONF_IDLE_INTERVAL, DEFAULT_IDLE_INTERVAL_SECONDS)),
         timedelta(
@@ -114,4 +140,14 @@ async def _async_options_updated(hass: HomeAssistant, entry: ObdBleConfigEntry) 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ObdBleConfigEntry) -> bool:
     platforms = [Platform.SENSOR] if entry.runtime_data.profile.manual_only else PLATFORMS
-    return await hass.config_entries.async_unload_platforms(entry, platforms)
+    if entry.runtime_data.profile.manual_only and entry.runtime_data.test_active:
+        return False
+    unloaded = await hass.config_entries.async_unload_platforms(entry, platforms)
+    if unloaded and entry.runtime_data.profile.manual_only:
+        entry.runtime_data.trial.stop()
+        await entry.runtime_data.lab.unload()
+    return unloaded
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ObdBleConfigEntry) -> None:
+    await storage(hass, entry).async_remove()

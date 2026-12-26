@@ -12,6 +12,20 @@ PEB = (0x75A, 0x77E)
 LBC = (0x79B, 0x7BB)
 
 
+# Primary means useful for display on this vehicle, not certified accuracy.
+PRIMARY = {
+    "soc_29": "SOC batteria LBC",
+    "soc": "SOC EVC",
+    "odometer": "Contachilometri",
+    "range": "Autonomia stimata EVC",
+    "soh_29": "SOH stimato dalla batteria LBC",
+    "pack_v": "Tensione pacco LBC",
+    "cell_min_v": "Tensione minima celle LBC",
+    "cell_max_v": "Tensione massima celle LBC",
+    "spread_mv": "Scarto tensione celle LBC",
+}
+
+
 def _signal(
     key: str,
     name: str,
@@ -36,7 +50,8 @@ def _signal(
 
     return PidDefinition(
         key=key,
-        name=name + " (da verificare)",
+        name=PRIMARY.get(key, name + " (sperimentale)"),
+        enabled_default=key in PRIMARY,
         mode=int(request[:2], 16),
         pid=int(request[2:], 16),
         pid_bytes=len(request) // 2 - 1,
@@ -383,7 +398,7 @@ def cell_spread(samples: Mapping[str, float | None]) -> float | None:
 
 SPREAD = DerivedDefinition(
     key="spread_mv",
-    name="Scarto tensione celle LBC (da verificare)",
+    name=PRIMARY["spread_mv"],
     compute=cell_spread,
     unit="mV",
     device_class="voltage",
@@ -396,7 +411,7 @@ TWINGO = VehicleProfile(
     key="renault_twingo_electric",
     manufacturer="Renault",
     model="Twingo III Electric 22 kWh",
-    name="Renault Twingo III Electric 22 kWh (sperimentale, solo test manuale)",
+    name="Renault Twingo III Electric 22 kWh",
     pids=STANDARD + CANDIDATES + LBC_SIGNALS,
     derived=(SPREAD,),
     manual_only=True,
@@ -501,6 +516,25 @@ def plan(extended: bool, probe: str) -> tuple[PidDefinition, ...]:
         return STANDARD + CANDIDATES if extended else STANDARD
     if extended or probe not in PROBES:
         raise ValueError("Scegli una sola prova")
+    if probe == "battery29":
+        # Probe both primary controllers before optional cluster and PEB reads.
+        # Keep the older quick29, cells29 and charging sequences independent.
+        fields = {p.key: p for p in (*STANDARD, *BATTERY29)}
+        order = (
+            "soc",
+            "range",
+            "soh",
+            "soc_29",
+            "soh_29",
+            "pack_v",
+            "temp_1_c",
+            "cell_min_v",
+            "cell_max_v",
+            "cell_1_v",
+            "odometer",
+            "peb_voltage",
+        )
+        return tuple(fields[key] for key in order)
     if probe == "charging29":
         # Start with a known EVC reply. Interleave known references so a
         # single unsupported EVC measurement need not hide the BCB results.

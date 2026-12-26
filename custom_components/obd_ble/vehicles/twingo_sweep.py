@@ -1,4 +1,4 @@
-"""One stationary, read-only Twingo sweep. No HA or scanner dependency."""
+"""One bounded, read-only Twingo sweep. No HA or scanner dependency."""
 
 from __future__ import annotations
 
@@ -20,9 +20,11 @@ from .renault_twingo import (
     EVC,
     LBC,
     LBC29,
+    PEB,
     PROBES,
     SOURCES,
     SPREAD,
+    TDB,
     plan,
 )
 
@@ -102,7 +104,11 @@ async def _read(
     retry: Callable[[], bool] | None,
 ) -> None:
     report["stage"] = "gatt"
+    transport.discovery_only = report["probe"] == "gatt"
     await transport.connect_guarded(healthy, retry)
+    if transport.discovery_only:
+        report["status"] = "ok"
+        return
     if transport.layout and transport.layout.key == VEEPEAK:
         report["fff0"] = transport.characteristics
     report["stage"] = "elm"
@@ -123,8 +129,23 @@ async def _read(
         return
     probe_keys = {p.key for p in PROBES[report["probe"]]}
     report["stage"] = "obd"
+    battery = report["probe"] == "battery29"
     silent = 0
     for header in dict.fromkeys(p.tx_header for p in signals):
+        if battery and header == TDB[0]:
+            # The two main ECUs yielded no usable observation. Avoid waking others.
+            if not report["values"] and not report["probe_values"]:
+                report["status"] = "no_values"
+                return
+            if not healthy():
+                report["status"] = "bms_stop"
+                return
+            if not transport.is_connected:
+                raise BleTransportError("BLE disconnected before protocol restore")
+            # One explicit transition back to standard CAN, never retry on failure.
+            report["protocol"] = "unconfirmed"
+            await session.restore_standard()
+            report["protocol"] = "restored"
         responded = False
         accepted: set[int] = set()
         groups = {}
@@ -181,6 +202,17 @@ async def _read(
             except NoDataError:
                 row["status"] = "no_data"
                 silent += 1
+                if battery:
+                    # An isolated NO DATA skips that ECU. Never retry a silent
+                    # route or continue after two consecutive silent requests.
+                    if silent >= 2:
+                        report["status"] = (
+                            "partial"
+                            if report["values"] or report["probe_values"]
+                            else "no_data_stop"
+                        )
+                        return
+                    break
                 if len(report["reads"]) == 1 or silent >= 2:
                     report["status"] = "no_data_stop"
                     return
@@ -241,6 +273,22 @@ async def _read(
         if report["values"] or report.get("probe_values")
         else "no_values"
     )
+
+
+def _battery_summary(report: dict, signals: tuple) -> None:
+    """Summarise this attempt only, excluding adapter voltage and old values."""
+    accepted = set(report["timestamps"]) - {"adapter_voltage", SPREAD.key}
+    counts = {}
+    for name, (tx, _) in (("EVC", EVC), ("LBC", LBC29), ("TDB", TDB), ("PEB", PEB)):
+        rows = [r for r in report["reads"] if r["tx"] == f"{tx:03X}"]
+        counts[name] = {
+            "attempted": len(rows),
+            "valid": sum(p.tx_header == tx and p.key in accepted for p in signals),
+            "no_data": any(r["status"] == "no_data" for r in rows),
+        }
+    if report["status"] == "partial" and not accepted:
+        report["status"] = report["vehicle"]["status"] = "no_values"
+    report["vehicle"].update(ecus=counts, valid_fields=sorted(accepted))
 
 
 def _evaluate_probe(report: dict) -> None:
@@ -322,9 +370,11 @@ async def run_sweep(
     retry: Callable[[], bool] | None = None,
 ) -> dict:
     """Always release the client, including on cancellation and setup failure."""
-    if probe == "adapter" and extended:
+    if probe == "gatt" and retry is not None:
+        raise ValueError("GATT senza ripetizioni")
+    if probe in ("adapter", "gatt") and extended:
         raise ValueError("Adapter check cannot query a vehicle")
-    signals = () if probe == "adapter" else plan(extended, probe)
+    signals = () if probe in ("adapter", "gatt") else plan(extended, probe)
     if parked_charging:
         if probe != "charging29" or retry is not None:
             raise ValueError("A quadro spento è consentita una sola prova di ricarica")
@@ -347,7 +397,7 @@ async def run_sweep(
         "status": "bms_stop",
         "disconnect": "not_started",
     }
-    if probe not in ("none", "adapter"):
+    if probe not in ("none", "adapter", "gatt"):
         report["probe_values"] = {}
     if not healthy():
         return report
@@ -355,6 +405,7 @@ async def run_sweep(
     async def restore_protocol() -> None:
         if (
             session.extended
+            and report.get("protocol") != "unconfirmed"
             and report["status"] != "bms_stop"
             and healthy()
             and transport.is_connected
@@ -393,6 +444,7 @@ async def run_sweep(
     except TimeoutError:
         report["status"] = "timeout"
     except (BleakError, BleTransportError, ElmError, OSError, ValueError) as err:
+        transport.authentication_error(err)
         report["status"] = type(err).__name__
     finally:
         if not worker.done():
@@ -409,7 +461,7 @@ async def run_sweep(
             report["transcript"] = _transcript(elm)
             if session.extended:
                 report["protocol"] = "unconfirmed"
-            if probe not in ("none", "adapter"):
+            if probe not in ("none", "adapter", "gatt"):
                 _evaluate_probe(report)
             link_error = report["status"] in {
                 "BleakError",
@@ -422,6 +474,14 @@ async def run_sweep(
             }
             report["adapter"].update(
                 attempts=transport.attempts,
+                links=transport.links,
+                connected_s=round(transport.connected_seconds, 3)
+                if transport.links and report["disconnect"] == "ok"
+                else None,
+                connected_at=transport.connected_at,
+                connect_s=transport.connect_s,
+                auth=transport.auth,
+                pairing_requested=False,
                 gatt=transport.gatt,
                 error=transport.failure,
                 voltage=report.get("adapter_voltage"),
@@ -436,6 +496,8 @@ async def run_sweep(
                 if report["stage"] == "obd"
                 else "not_tested",
             )
+            if probe == "battery29" and report["stage"] == "obd":
+                _battery_summary(report, signals)
             report["finished"] = _now()
             attempted = {(r["tx"], r["request"]) for r in report["reads"]}
             report["not_attempted"] = sorted(

@@ -6,27 +6,31 @@ import asyncio
 import math
 from dataclasses import replace
 from datetime import datetime
-from math import isfinite
+from time import time
 
 import voluptuous as vol
 from habluetooth import get_manager
 from homeassistant.components import bluetooth
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
+from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse, callback
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.util import dt as dt_util
 
-from .const import CONF_ADAPTER, CONF_PROFILE, DOMAIN
+from .charge_trial import register_trial
+from .charge_window import GUARD_AGE, valid_sensor, watts
+from .const import CONF_ADAPTER, CONF_BMS, CONF_METER, CONF_PROFILE, DOMAIN
 from .elm.adapters import AUTO
 from .elm.transport import BleSerialTransport
+from .lab_report import mark
 from .vehicles.renault_twingo import CHARGING_PROBES, PROBES, SPREAD, TWINGO
 from .vehicles.twingo_sweep import run_sweep
 
 SERVICE = "twingo_test"
 COOLDOWN = 120
-BMS_MAX_AGE = 20
+BMS_MAX_AGE = GUARD_AGE
 
 
 def _slot_state(address: str) -> str:
@@ -48,27 +52,15 @@ def _cooldown(failures: int) -> int:
 
 
 def _healthy(hass: HomeAssistant, entity_id: str) -> bool:
-    state = hass.states.get(entity_id)
-    if state is None or state.attributes.get("restored") or not entity_id.startswith("sensor."):
-        return False
-    try:
-        numeric = isfinite(float(state.state))
-    except ValueError:
-        return False
-    age = (dt_util.utcnow() - state.last_reported).total_seconds()
-    return numeric and 0 <= age <= BMS_MAX_AGE
+    return entity_id.startswith("sensor.") and valid_sensor(
+        hass.states.get(entity_id), dt_util.utcnow()
+    )
 
 
 def _station_watts(hass: HomeAssistant, entity_id: str) -> float | None:
-    """Read an existing dedicated AC power sensor. Never request an update."""
-    if not _healthy(hass, entity_id):
+    if not entity_id.startswith("sensor."):
         return None
-    state = hass.states.get(entity_id)
-    factor = {"W": 1, "kW": 1000}.get(state.attributes.get("unit_of_measurement"))
-    if factor is None:
-        return None
-    watts = float(state.state) * factor
-    return watts if 0 < watts <= 25000 else None
+    return watts(hass.states.get(entity_id), dt_util.utcnow())
 
 
 def _compare(values: dict, data: dict) -> dict:
@@ -109,8 +101,11 @@ def register_test(hass: HomeAssistant) -> None:
     failures = 0
 
     async def test(call: ServiceCall) -> dict:
+        return await execute(call.data)
+
+    async def execute(data, trial=None) -> dict:
         nonlocal ready, failures
-        entry = hass.config_entries.async_get_entry(call.data["config_entry_id"])
+        entry = hass.config_entries.async_get_entry(data["config_entry_id"])
         if (
             entry is None
             or entry.domain != DOMAIN
@@ -118,32 +113,41 @@ def register_test(hass: HomeAssistant) -> None:
             or entry.state is not ConfigEntryState.LOADED
         ):
             raise ServiceValidationError("Seleziona una Twingo configurata e attiva.")
+        if entry.runtime_data.trial.active and trial is None:
+            raise ServiceValidationError("Terminare prima la prova di ricarica.")
         if lock.locked():
             raise ServiceValidationError("Prova già in corso.")
         remaining = math.ceil(ready - hass.loop.time())
         if remaining > 0:
             raise ServiceValidationError(f"Attendi altri {remaining} secondi prima di riprovare.")
-        if call.data["extended"] and call.data["probe"] != "none":
+        if data["extended"] and data["probe"] != "none":
             raise ServiceValidationError(
                 "Disattiva la prova estesa per selezionare una prova mirata."
             )
-        parked = call.data["parked_charging"]
-        if parked == call.data["stationary"]:
-            raise ServiceValidationError(
-                "Conferma una sola condizione, quadro acceso oppure ricarica a quadro spento."
-            )
-        meter = call.data.get("station_power_sensor")
-        reference = call.data.get("station_power_w")
+        parked = data["parked_charging"]
+        lab = entry.runtime_data.lab
+        gatt = data["probe"] == "gatt"
+        if gatt != data["wake_authorized"] or (gatt and (parked or data["reconnect"])):
+            raise ServiceValidationError("La prova D richiede solo la conferma dedicata.")
+        sensor_id = data.get(CONF_BMS, entry.options.get(CONF_BMS))
+        if not sensor_id or sensor_id != entry.options.get(CONF_BMS, sensor_id):
+            raise ServiceValidationError("Seleziona il sensore JK configurato nelle opzioni.")
+        meter = data.get(CONF_METER)
+        if parked:
+            meter = meter or entry.options.get(CONF_METER)
+            if meter != entry.options.get(CONF_METER, meter):
+                raise ServiceValidationError("Usa il sensore wallbox configurato nelle opzioni.")
+        reference = data.get("station_power_w")
         if parked:
             if (
-                call.data["probe"] != "charging29"
-                or call.data["reconnect"]
+                data["probe"] != "charging29"
+                or data["reconnect"]
                 or not meter
-                or meter == call.data["bms_sensor"]
+                or meter == sensor_id
                 or reference is not None
             ):
                 raise ServiceValidationError(
-                    "A quadro spento seleziona charging29 e un sensore di potenza della wallbox "
+                    "Per la modalità AC seleziona charging29 e un sensore di potenza della wallbox "
                     "distinto dal JK. Disattiva la riconnessione e ometti la potenza manuale."
                 )
             reference = _station_watts(hass, meter)
@@ -152,24 +156,35 @@ def register_test(hass: HomeAssistant) -> None:
                     "Serve potenza AC positiva della wallbox in W o kW aggiornata entro 20 s."
                 )
         elif meter:
-            raise ServiceValidationError("Il sensore wallbox richiede la prova a quadro spento.")
+            raise ServiceValidationError("Il sensore wallbox richiede la modalità AC.")
         if reference is not None and (
-            call.data["probe"] not in CHARGING_PROBES or not isfinite(reference)
+            data["probe"] not in CHARGING_PROBES or not math.isfinite(reference)
         ):
             raise ServiceValidationError(
                 "La potenza misurata alla presa è ammessa solo per una prova di ricarica."
             )
         coordinator = entry.runtime_data
 
-        sensor_id = call.data["bms_sensor"]
-
         station_stopped = False
+        jk_stopped = False
+
+        @callback
+        def on_change(event):
+            # Latch even a short interruption between two ELM requests.
+            nonlocal station_stopped, jk_stopped
+            state = event.data.get("new_state")
+            if event.data["entity_id"] == sensor_id:
+                jk_stopped |= not valid_sensor(state, dt_util.utcnow())
+            elif parked:
+                station_stopped |= watts(state, dt_util.utcnow()) is None
 
         def healthy() -> bool:
             nonlocal station_stopped
             if (
                 entry.state is not ConfigEntryState.LOADED
                 or entry.runtime_data is not coordinator
+                or (trial is not None and not trial.allowed())
+                or jk_stopped
                 or not _healthy(hass, sensor_id)
             ):
                 return False
@@ -177,7 +192,11 @@ def register_test(hass: HomeAssistant) -> None:
                 station_stopped = True
             return not station_stopped
 
+        lab.check_test({**data, CONF_BMS: sensor_id})
+        coordinator.charge_window.clear()
+        coordinator.async_update_listeners()
         if not healthy():
+            lab.rejected("jk_unavailable")
             raise ServiceValidationError("Sensore JK BMS non numerico o fermo da oltre 20 s.")
         slot = _slot_state(coordinator.address)
         model = entry.data.get(CONF_ADAPTER, AUTO)
@@ -187,17 +206,17 @@ def register_test(hass: HomeAssistant) -> None:
                 hass, coordinator.address, connectable=True
             )
 
-        if parked and slot == "unknown":
+        if slot == "unknown":
+            lab.rejected("slot_unknown")
             coordinator.last_adapter = {
                 "status": "slot_unknown",
                 "slot_before": slot,
                 "attempts": 0,
                 "selected": model,
             }
-            raise ServiceValidationError(
-                "A quadro spento è necessario uno slot BLE libero confermato."
-            )
+            raise ServiceValidationError("È necessario uno slot BLE libero confermato.")
         if slot == "busy" or lookup() is None:
+            lab.rejected("slot_busy" if slot == "busy" else "unavailable")
             coordinator.last_adapter = {
                 "status": "slot_busy" if slot == "busy" else "unavailable",
                 "slot_before": slot,
@@ -212,7 +231,7 @@ def register_test(hass: HomeAssistant) -> None:
 
         async def factory():
             slot_now = _slot_state(coordinator.address)
-            allowed = slot_now == "free" if parked else slot_now != "busy"
+            allowed = slot_now == "free"
             return lookup() if healthy() and allowed else None
 
         def retry():
@@ -226,15 +245,24 @@ def register_test(hass: HomeAssistant) -> None:
 
         before = hass.states.get(sensor_id).last_reported
         async with lock:
+            unsubscribe = async_track_state_change_event(
+                hass, [sensor_id, meter] if parked else [sensor_id], on_change
+            )
             coordinator.test_active = True
             success = False
             try:
+                if gatt:
+                    mark(lab.run, "D", time())
+                    lab.persist()
+                lab.transport = BleSerialTransport(factory, model=model)
+                lab.transport.on_link = coordinator.async_update_listeners
+                coordinator.async_update_listeners()
                 report = await run_sweep(
-                    BleSerialTransport(factory, model=model),
-                    retry=retry if call.data["reconnect"] else None,
+                    lab.transport,
+                    retry=retry if data["reconnect"] else None,
                     healthy=healthy,
-                    extended=call.data["extended"],
-                    probe=call.data["probe"],
+                    extended=data["extended"],
+                    probe=data["probe"],
                     parked_charging=parked,
                 )
                 success = (
@@ -245,17 +273,23 @@ def register_test(hass: HomeAssistant) -> None:
                     and all(r["status"] != "no_data" for r in report.get("reads", ()))
                 )
             finally:
+                unsubscribe()
+                lab.transport = None
                 coordinator.test_active = False
+                coordinator.async_update_listeners()
                 failures = 0 if success else min(4, failures + 1)
                 ready = hass.loop.time() + _cooldown(failures)
         report.setdefault("adapter", {}).update(
-            slot_before=slot, cooldown_seconds=_cooldown(failures), consecutive_failures=failures
+            slot_before=slot,
+            slot_after=_slot_state(coordinator.address),
+            cooldown_seconds=_cooldown(failures),
+            consecutive_failures=failures,
         )
         coordinator.last_adapter = report["adapter"]
         report["comparison"] = (
             {}
-            if report.get("probe") == "adapter"
-            else _compare(report["values"] | report.get("probe_values", {}), call.data)
+            if report.get("probe") in ("adapter", "gatt")
+            else _compare(report["values"] | report.get("probe_values", {}), data)
         )
         if parked:
             report["station_guard"] = {
@@ -280,12 +314,27 @@ def register_test(hass: HomeAssistant) -> None:
         report["bms"] = {
             "max_age_s": BMS_MAX_AGE,
             "reported_during_test": bool(after and after.last_reported > before),
-            "healthy_at_end": _healthy(hass, sensor_id),
+            "healthy_at_end": _healthy(hass, sensor_id) and not jk_stopped,
         }
         if not report["bms"]["healthy_at_end"]:
             report["status"] = "bms_stop"
+        if (
+            trial is not None
+            and not trial.allowed()
+            and report["status"] == "bms_stop"
+            and report["bms"]["healthy_at_end"]
+        ):
+            # The shared guard also stops for a cancelled trial or a wallbox transition.
+            report["status"] = "trial_stop"
+            for part in ("vehicle", "adapter"):
+                if report[part].get("status") == "bms_stop":
+                    report[part]["status"] = "trial_stop"
         if entry.state is ConfigEntryState.LOADED and entry.runtime_data is coordinator:
+            if report.get("finished"):
+                lab.record(report, sensor_id, _slot_state)
             coordinator.last_test = report
+            if parked and (trial is None or (trial.allowed() and not trial.sample_issue(report))):
+                coordinator.charge_window.accept(report, meter, sensor_id)
             if report.get("stage") == "obd":
                 coordinator.last_vehicle = {
                     k: report[k]
@@ -323,6 +372,37 @@ def register_test(hass: HomeAssistant) -> None:
             )
         return report
 
+    async def read(call: ServiceCall):
+        result = await execute(
+            {
+                "config_entry_id": call.data["config_entry_id"],
+                "probe": "battery29",
+                "stationary": False,
+                "wake_authorized": False,
+                "parked_charging": False,
+                "extended": False,
+                "reconnect": False,
+            }
+        )
+        if result.get("disconnect") != "ok" or result.get("protocol") == "unconfirmed":
+            raise ServiceValidationError(
+                "Chiusura della sessione incerta. Controlla adattatore e proxy prima di riprovare."
+            )
+        if result.get("status") == "no_data_stop":
+            raise ServiceValidationError(
+                "Nessuna risposta da EVC e LBC. Il veicolo potrebbe essere a riposo. "
+                "I dati della batteria precedenti restano invariati."
+            )
+        if result.get("status") == "no_values":
+            raise ServiceValidationError("Nessuna misura valida da EVC e LBC.")
+        if result.get("status") not in ("ok", "partial"):
+            raise ServiceValidationError(f"Lettura interrotta. Esito {result.get('status')}.")
+
+    hass.data.setdefault(DOMAIN, {})["twingo_execute"] = execute
+    async_register_admin_service(
+        hass, DOMAIN, "twingo_read", read, schema=vol.Schema({vol.Required("config_entry_id"): str})
+    )
+    register_trial(hass, execute)
     async_register_admin_service(
         hass,
         DOMAIN,
@@ -331,12 +411,13 @@ def register_test(hass: HomeAssistant) -> None:
         schema=vol.Schema(
             {
                 vol.Required("config_entry_id"): str,
-                vol.Required("bms_sensor"): cv.entity_id,
+                vol.Optional(CONF_BMS): cv.entity_id,
                 vol.Optional("stationary", default=False): bool,
+                vol.Optional("wake_authorized", default=False): bool,
                 vol.Optional("parked_charging", default=False): bool,
                 vol.Optional("station_power_sensor"): cv.entity_id,
                 vol.Optional("extended", default=False): bool,
-                vol.Optional("probe", default="none"): vol.In((*PROBES, "adapter")),
+                vol.Optional("probe", default="none"): vol.In((*PROBES, "adapter", "gatt")),
                 vol.Optional("reconnect", default=False): bool,
                 vol.Optional("station_power_w"): vol.All(
                     vol.Coerce(float), vol.Range(min=0, max=25000)

@@ -16,8 +16,12 @@ from homeassistant.config_entries import (
 )
 from homeassistant.const import CONF_ADDRESS, CONF_NAME
 from homeassistant.core import callback
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import format_mac
 from homeassistant.helpers.selector import (
+    EntitySelector,
+    EntitySelectorConfig,
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
@@ -27,10 +31,15 @@ from homeassistant.helpers.selector import (
     SelectSelectorMode,
 )
 
+from .charge_control import FIELDS as CONTROL_FIELDS
+from .charge_control import MODES
+from .charge_window import FIELDS
 from .const import (
     CONF_ADAPTER,
+    CONF_BMS,
     CONF_CHARGING_INTERVAL,
     CONF_IDLE_INTERVAL,
+    CONF_METER,
     CONF_PROFILE,
     CONF_VEHICLE_KEY,
     DEFAULT_CHARGING_INTERVAL_SECONDS,
@@ -40,7 +49,9 @@ from .const import (
 )
 from .elm.adapters import AUTO, LAYOUTS, candidates
 from .elm.transport import ADVERTISED_SERVICE_UUIDS
+from .lab import SENSORS
 from .vehicles.registry import PROFILES
+from .vehicles.renault_twingo import TWINGO
 
 _MAC_RE = re.compile(r"^(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$")
 
@@ -227,9 +238,14 @@ class ObdBleConfigFlow(ConfigFlow, domain=DOMAIN):
         errors = {}
         if user_input is not None:
             address = user_input[CONF_ADDRESS].strip()
+            runtime = getattr(entry, "runtime_data", None)
             if not _MAC_RE.fullmatch(address):
                 errors[CONF_ADDRESS] = "invalid_address"
-            elif getattr(getattr(entry, "runtime_data", None), "test_active", False):
+            elif (
+                getattr(getattr(runtime, "trial", None), "active", False)
+                or getattr(runtime, "test_active", False)
+                or getattr(getattr(runtime, "lab", None), "run", None)
+            ):
                 errors["base"] = "test_active"
             else:
                 address = address.upper().replace("-", ":")
@@ -239,7 +255,7 @@ class ObdBleConfigFlow(ConfigFlow, domain=DOMAIN):
                     for e in self.hass.config_entries.async_entries(DOMAIN)
                 ):
                     return self.async_abort(reason="already_configured")
-                return self.async_update_reload_and_abort(
+                return self.async_update_and_abort(
                     entry,
                     unique_id=unique_id,
                     data_updates={
@@ -264,8 +280,7 @@ class ObdBleConfigFlow(ConfigFlow, domain=DOMAIN):
     @classmethod
     @callback
     def async_supports_options_flow(cls, config_entry: ConfigEntry) -> bool:
-        profile = PROFILES.get(config_entry.data.get(CONF_PROFILE))
-        return not (profile and profile.manual_only)
+        return True
 
     @staticmethod
     @callback
@@ -277,11 +292,11 @@ class ObdBleOptionsFlow(OptionsFlow):
     """Poll interval tuning."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        if self.config_entry.data.get(CONF_PROFILE) == TWINGO.key:
+            return self.async_show_menu(
+                step_id="init", menu_options=["settings", "battery", "charge", "control"]
+            )
         if user_input is not None:
-            # The existing Twingo may have been reconfigured while this form was open.
-            self._abort_if_unique_id_configured()
-            if self._reserved(self._discovery_info.address):
-                return self.async_abort(reason="already_configured")
             return self.async_create_entry(data=user_input)
 
         options = self.config_entry.options
@@ -310,4 +325,171 @@ class ObdBleOptionsFlow(OptionsFlow):
                     ): interval_selector,
                 }
             ),
+        )
+
+    def _apply_group(self, coordinator, keys, choice):
+        """Only change the selected group on explicit request. Respect user disables."""
+        if choice == "keep":
+            return
+        registry = er.async_get(self.hass)
+        for key in keys:
+            uid = f"{coordinator.vehicle_key}_{key}"
+            entity_id = registry.async_get_entity_id("sensor", DOMAIN, uid)
+            entity = registry.async_get(entity_id) if entity_id else None
+            if not entity or entity.config_entry_id != self.config_entry.entry_id:
+                continue
+            if entity.disabled_by not in (None, er.RegistryEntryDisabler.INTEGRATION):
+                continue
+            target = None if choice == "enable" else er.RegistryEntryDisabler.INTEGRATION
+            if entity.disabled_by != target:
+                registry.async_update_entity(entity_id, disabled_by=target)
+
+    async def async_step_settings(self, user_input=None):
+        entry = self.config_entry
+        coord = getattr(entry, "runtime_data", None)
+        if not coord or not coord.profile.manual_only:
+            return self.async_abort(reason="not_ready")
+        if coord.trial.active or coord.test_active or coord.lab.run or coord.lab.post_cancel:
+            return self.async_abort(reason="busy")
+        errors = {}
+        groups = {
+            "charge_fields": ["charge_" + k for k in FIELDS],
+            "experiments": [p.key for p in TWINGO.pids if not p.enabled_default],
+            "diagnostics": ["lab_" + k for k in SENSORS],
+        }
+        if user_input is not None:
+            jk = user_input[CONF_BMS]
+            station = user_input.get(CONF_METER)
+            state = self.hass.states.get(station) if station else None
+            if station == jk:
+                errors[CONF_METER] = "same_sensor"
+            elif station and (
+                not state or state.attributes.get("unit_of_measurement") not in ("W", "kW")
+            ):
+                errors[CONF_METER] = "power_unit"
+            elif not self.hass.states.get(jk):
+                errors[CONF_BMS] = "missing"
+            else:
+                for name, keys in groups.items():
+                    self._apply_group(coord, keys, user_input.get(name, "keep"))
+                coord.charge_window.stop("opzioni_modificate")
+                options = {k: user_input[k] for k in (CONF_BMS, CONF_METER) if user_input.get(k)}
+                previous = dict(entry.options)
+                previous.pop(CONF_METER, None)
+                if "control_mode" in previous and (
+                    station != entry.options.get(CONF_METER) or jk != entry.options.get(CONF_BMS)
+                ):
+                    previous["control_mode"] = "manual"
+                return self.async_create_entry(data=previous | options)
+        sensor = EntitySelector(EntitySelectorConfig(domain="sensor"))
+        choice = SelectSelector(
+            SelectSelectorConfig(options=["keep", "enable", "disable"], translation_key="group")
+        )
+        schema = vol.Schema(
+            {
+                vol.Required(CONF_BMS): sensor,
+                vol.Optional(CONF_METER): sensor,
+                **{vol.Optional(name, default="keep"): choice for name in groups},
+            }
+        )
+        return self.async_show_form(
+            step_id="settings",
+            errors=errors,
+            data_schema=self.add_suggested_values_to_schema(schema, user_input or entry.options),
+        )
+
+    async def async_step_battery(self, user_input=None):
+        return await self._read(False, user_input)
+
+    async def async_step_charge(self, user_input=None):
+        return await self._read(True, user_input)
+
+    async def _read(self, parked, user_input):
+        entry = self.config_entry
+        if (
+            entry.data.get(CONF_PROFILE) != TWINGO.key
+            or not entry.options.get(CONF_BMS)
+            or (parked and not entry.options.get(CONF_METER))
+        ):
+            return self.async_abort(reason="setup_first")
+        if user_input is not None and user_input.get("confirm") is True:
+            if self._read_address != entry.data[CONF_ADDRESS]:
+                return self.async_abort(reason="not_ready")
+            try:
+                result = await self.hass.services.async_call(
+                    DOMAIN,
+                    "twingo_test",
+                    {
+                        "config_entry_id": entry.entry_id,
+                        "probe": "charging29" if parked else "battery29",
+                        "parked_charging": parked,
+                    },
+                    blocking=True,
+                    return_response=True,
+                )
+            except HomeAssistantError as exc:
+                return self.async_abort(
+                    reason="blocked", description_placeholders={"error": str(exc)}
+                )
+            return self.async_abort(
+                reason="read_result",
+                description_placeholders={
+                    "status": str(result["status"]),
+                    "count": str(sum(r["status"] == "ok" for r in result["reads"])),
+                    "disconnect": str(result["disconnect"]),
+                },
+            )
+        self._read_address = entry.data[CONF_ADDRESS]
+        return self.async_show_form(
+            step_id="charge" if parked else "battery",
+            errors={"confirm": "confirmation"} if user_input is not None else {},
+            data_schema=vol.Schema({vol.Required("confirm", default=False): bool}),
+        )
+
+    async def async_step_control(self, user_input=None):
+        entry = self.config_entry
+        coord = getattr(entry, "runtime_data", None)
+        if not coord or not coord.profile.manual_only:
+            return self.async_abort(reason="not_ready")
+        if coord.trial.active or coord.lab.run or coord.test_active or coord.control.busy:
+            return self.async_abort(reason="busy")
+        if not entry.options.get(CONF_BMS) or not entry.options.get(CONF_METER):
+            return self.async_abort(reason="setup_first")
+        errors = {}
+        if user_input is not None:
+            options = dict(entry.options) | user_input
+            ids = [options.get(k) for k in (CONF_BMS, CONF_METER, *CONTROL_FIELDS)]
+            if options["control_mode"] == "manual":
+                return self.async_create_entry(data=options)
+            if not all(i and self.hass.states.get(i) for i in ids):
+                errors["base"] = "missing"
+            elif len(set(ids)) != len(ids):
+                errors["base"] = "same_sensor"
+            else:
+                return self.async_create_entry(data=options)
+        schema = vol.Schema(
+            {
+                vol.Required("control_mode", default="manual"): SelectSelector(
+                    SelectSelectorConfig(options=list(MODES), translation_key="control_mode")
+                ),
+                **{
+                    vol.Optional(k): EntitySelector(
+                        EntitySelectorConfig(
+                            domain="input_number" if k == "target_entity" else "sensor"
+                        )
+                    )
+                    for k in CONTROL_FIELDS
+                },
+                vol.Required("read_interval", default=300): NumberSelector(
+                    NumberSelectorConfig(min=150, max=600, step=30, unit_of_measurement="s")
+                ),
+                vol.Required("loss_policy", default="alert"): SelectSelector(
+                    SelectSelectorConfig(options=["alert", "pause"], translation_key="loss_policy")
+                ),
+            }
+        )
+        return self.async_show_form(
+            step_id="control",
+            errors=errors,
+            data_schema=self.add_suggested_values_to_schema(schema, user_input or entry.options),
         )
