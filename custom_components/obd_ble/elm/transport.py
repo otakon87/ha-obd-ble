@@ -159,12 +159,17 @@ class BleSerialTransport:
 
         if guarded:
             self.attempts += 1
-            # One attempt, including transient errors. Retain the client during
-            # connect so that the sweep can clean up on cancellation.
-            client = bleak.BleakClient(device, disconnected_callback=self._on_disconnect)
-            self._client = client
+            # One attempt via bleak-retry-connector to avoid bypassing HA's
+            # Bluetooth wrapper while still preventing hidden retries.
             start = monotonic()
-            await client.connect()
+            client = await establish_connection(
+                bleak.BleakClient,
+                device,
+                self._name,
+                disconnected_callback=self._on_disconnect,
+                max_attempts=1,
+            )
+            self._client = client
             self.connect_s = round(monotonic() - start, 3)
             self.connected_at = datetime.now(UTC).isoformat()
             self.link_start = monotonic()

@@ -22,6 +22,7 @@ from .charge_window import FIELDS
 from .coordinator import ObdBleCoordinator
 from .entity import ObdBleEntity
 from .lab import SENSORS
+from .twingo import _format_read_diagnostic
 from .vehicles.renault_twingo import PRIMARY, SOURCES, UNCHANGED_FROM_A1
 
 _LOGGER = logging.getLogger(__name__)
@@ -336,9 +337,10 @@ class ControlSensor(ObdBleEntity, SensorEntity):
             attrs["esito_lettura"] = {
                 "partial": "Parziale",
                 "ok": "Completa",
-                "no_data_stop": "Nessuna risposta da EVC e LBC",
+                "no_data_stop": "Veicolo a riposo (nessuna risposta da EVC e LBC)",
                 "no_values": "Nessun dato valido",
             }.get(test.get("status"), "Interrotta")
+            attrs["diagnostica_lettura"] = _format_read_diagnostic(test)
             attrs["ultimo_tentativo"] = test.get("finished")
             attrs["misure_valide"] = len(vehicle.get("valid_fields", []))
             attrs["centraline_senza_dati"] = [

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 from dataclasses import replace
 from datetime import datetime
@@ -31,6 +32,45 @@ from .vehicles.twingo_sweep import run_sweep
 SERVICE = "twingo_test"
 COOLDOWN = 120
 BMS_MAX_AGE = GUARD_AGE
+_LOGGER = logging.getLogger(__name__)
+
+
+def _format_read_diagnostic(result: dict) -> str:
+    """Summarize BLE, ELM327 and ECU outcomes for a Twingo read attempt."""
+    adapter = result.get("adapter") or {}
+    parts: list[str] = []
+
+    if adapter.get("links", 0) > 0:
+        connect_s = adapter.get("connect_s")
+        parts.append(f"BLE OK ({connect_s:.2f}s)" if isinstance(connect_s, (int, float)) else "BLE OK")
+    else:
+        ble_status = adapter.get("status") or "errore"
+        ble_error = adapter.get("error")
+        parts.append(f"BLE {ble_status} ({ble_error})" if ble_error else f"BLE {ble_status}")
+
+    identity = adapter.get("identity")
+    voltage = result.get("adapter_voltage")
+    if voltage is None:
+        voltage = adapter.get("voltage")
+    if identity:
+        if isinstance(voltage, (int, float)):
+            parts.append(f"ELM OK ({identity}, {voltage}V)")
+        else:
+            parts.append(f"ELM OK ({identity})")
+    elif adapter.get("links", 0) > 0:
+        parts.append(f"ELM {adapter.get('status') or 'non_identificato'}")
+
+    vehicle = result.get("vehicle") or {}
+    ecus = vehicle.get("ecus") or {}
+    no_data_ecus = [
+        name for name, info in ecus.items() if info.get("no_data") and not info.get("valid")
+    ]
+    if no_data_ecus:
+        parts.append(f"{'/'.join(no_data_ecus)} NO DATA")
+    elif result.get("stage") == "obd" or result.get("status"):
+        parts.append(f"OBD {result.get('status') or 'sconosciuto'}")
+
+    return " · ".join(parts)
 
 
 def _slot_state(address: str) -> str:
@@ -250,6 +290,7 @@ def register_test(hass: HomeAssistant) -> None:
             )
             coordinator.test_active = True
             success = False
+            clean_asleep = False
             try:
                 if gatt:
                     mark(lab.run, "D", time())
@@ -272,12 +313,19 @@ def register_test(hass: HomeAssistant) -> None:
                     and report.get("protocol") != "unconfirmed"
                     and all(r["status"] != "no_data" for r in report.get("reads", ()))
                 )
+                clean_asleep = (
+                    report.get("status") == "no_data_stop"
+                    and report.get("disconnect") == "ok"
+                    and healthy()
+                    and report.get("protocol") != "unconfirmed"
+                    and report.get("adapter", {}).get("status") == "ready"
+                )
             finally:
                 unsubscribe()
                 lab.transport = None
                 coordinator.test_active = False
                 coordinator.async_update_listeners()
-                failures = 0 if success else min(4, failures + 1)
+                failures = 0 if (success or clean_asleep) else min(4, failures + 1)
                 ready = hass.loop.time() + _cooldown(failures)
         report.setdefault("adapter", {}).update(
             slot_before=slot,
@@ -372,7 +420,7 @@ def register_test(hass: HomeAssistant) -> None:
             )
         return report
 
-    async def read(call: ServiceCall):
+    async def read(call: ServiceCall) -> dict:
         result = await execute(
             {
                 "config_entry_id": call.data["config_entry_id"],
@@ -384,23 +432,52 @@ def register_test(hass: HomeAssistant) -> None:
                 "reconnect": False,
             }
         )
+        diag = _format_read_diagnostic(result)
         if result.get("disconnect") != "ok" or result.get("protocol") == "unconfirmed":
             raise ServiceValidationError(
-                "Chiusura della sessione incerta. Controlla adattatore e proxy prima di riprovare."
+                f"Chiusura della sessione incerta ({diag}). "
+                "Controlla adattatore e proxy prima di riprovare."
             )
         if result.get("status") == "no_data_stop":
-            raise ServiceValidationError(
-                "Nessuna risposta da EVC e LBC. Il veicolo potrebbe essere a riposo. "
-                "I dati della batteria precedenti restano invariati."
-            )
+            if result.get("adapter", {}).get("status") == "ready":
+                ecus_no_data = [
+                    name
+                    for name, info in (result.get("vehicle", {}).get("ecus") or {}).items()
+                    if info.get("no_data") and not info.get("valid")
+                ]
+                summary = (
+                    "Veicolo a riposo: nessuna risposta da EVC e LBC. "
+                    f"I dati precedenti restano invariati. ({diag})"
+                )
+                _LOGGER.info("%s", summary)
+                return {
+                    "status": "vehicle_asleep",
+                    "summary": summary,
+                    "diagnostic": diag,
+                    "adapter_voltage": result.get("adapter_voltage"),
+                    "ecus_no_data": ecus_no_data,
+                }
+            raise ServiceValidationError(f"Lettura interrotta ({diag}).")
         if result.get("status") == "no_values":
-            raise ServiceValidationError("Nessuna misura valida da EVC e LBC.")
+            raise ServiceValidationError(f"Nessuna misura valida da EVC e LBC ({diag}).")
         if result.get("status") not in ("ok", "partial"):
-            raise ServiceValidationError(f"Lettura interrotta. Esito {result.get('status')}.")
+            raise ServiceValidationError(
+                f"Lettura interrotta. Esito {result.get('status')} ({diag})."
+            )
+        return {
+            "status": result.get("status"),
+            "diagnostic": diag,
+            "valid_fields": result.get("vehicle", {}).get("valid_fields", []),
+        }
 
     hass.data.setdefault(DOMAIN, {})["twingo_execute"] = execute
     async_register_admin_service(
-        hass, DOMAIN, "twingo_read", read, schema=vol.Schema({vol.Required("config_entry_id"): str})
+        hass,
+        DOMAIN,
+        "twingo_read",
+        read,
+        schema=vol.Schema({vol.Required("config_entry_id"): str}),
+        supports_response=SupportsResponse.OPTIONAL,
     )
     register_trial(hass, execute)
     async_register_admin_service(

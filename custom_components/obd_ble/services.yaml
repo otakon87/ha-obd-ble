@@ -215,7 +215,7 @@ twingo_charge_trial:
 
 twingo_read:
   name: Lettura batteria Twingo
-  description: Richiede una sola lettura locale. Può risvegliare le centraline.
+  description: Richiede una sola lettura locale. Può risvegliare le centraline. Se il veicolo è a riposo mantiene i dati precedenti e riporta lo stato diagnostico per strato (BLE, ELM327, ECU).
   fields:
     config_entry_id:
       name: Integrazione Twingo

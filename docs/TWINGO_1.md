@@ -1,6 +1,13 @@
-# Renault Twingo III Electric 22 kWh · 1.0.1 locale
+# Renault Twingo III Electric 22 kWh · 1.0.2 locale
 
 Questa versione riunisce letture manuali, monitoraggio della ricarica e richiesta di pausa alla soglia. Il profilo usa Veepeak BLE oppure Vgate iCar Pro 2S. La funzione automatica è disattivata al primo avvio. Il nuovo percorso di pausa è stato provato in simulazione. La verifica con la wallbox reale resta da fare.
+
+## Correzione 1.0.2 · Diagnostica per strato e veicolo a riposo
+
+- **`obd_ble.twingo_read`** ora sintetizza lo stato di ogni livello (`BLE · ELM327 · ECU`, es. `BLE OK (0.32s) · ELM OK (ELM327 V2.3, 12.8V) · EVC/LBC NO DATA`). Quando BLE ed ELM327 sono pronti (`adapter.status == "ready"`), la disconnessione è confermata (`disconnect == "ok"`), il protocollo non è rimasto incerto e le centraline restituiscono `no_data_stop`, l'azione **non** solleva più `ServiceValidationError` ma restituisce un risultato strutturato opzionale `vehicle_asleep` (`SupportsResponse.OPTIONAL`), lasciando invariati i dati precedenti e registrando il riepilogo in log a livello `INFO`.
+- **Cooldown a veicolo a riposo:** in questo scenario pulito (`clean_asleep`) il contatore `consecutive_failures` resta a `0` evitando il backoff esponenziale (`240/480/960 s`), pur mantenendo la pausa minima di **120 s** a protezione dello slot BLE del proxy.
+- **Sensore Gestione ricarica:** `esito_lettura` segnala `Veicolo a riposo (nessuna risposta da EVC e LBC)` per `no_data_stop` ed è stato aggiunto l'attributo `diagnostica_lettura`.
+- **Trasporto BLE (`elm/transport.py`):** il percorso `guarded` utilizza `bleak_retry_connector.establish_connection(..., max_attempts=1)` eliminando il warning `habluetooth.wrappers` pur preservando il singolo tentativo.
 
 ## Correzione 1.0.1 · Lettura parziale
 
